@@ -1,0 +1,63 @@
+name: 1. Snapshot Solio xPts before Deadline
+
+on:
+  schedule:
+    - cron: "15 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and archive Solio xPts for next GW
+        run: |
+          python3 - << 'EOF'
+          import json, urllib.request
+          from datetime import datetime, timezone, timedelta
+          from pathlib import Path
+
+          headers = {"User-Agent": "Mozilla/5.0"}
+          def fetch(url):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  return r.read().decode("utf-8")
+
+          bs = json.loads(fetch("https://fantasy.premierleague.com/api/bootstrap-static/"))
+          now = datetime.now(timezone.utc)
+          next_ev = next((e for e in bs["events"] if e["is_next"]), None)
+          curr_ev = next((e for e in bs["events"] if e["is_current"]), None)
+
+          if not next_ev:
+              raise SystemExit("Không có vòng đấu kế tiếp.")
+
+          # Đợi tối thiểu 6h sau deadline vòng trước để chắc chắn Solio đã nhảy sang vòng tiếp theo
+          if curr_ev:
+              curr_dl = datetime.fromisoformat(curr_ev["deadline_time"].replace("Z", "+00:00"))
+              if now < curr_dl + timedelta(hours=6):
+                  print(f"Mới qua deadline GW{curr_ev['id']} chưa đủ 6h, bỏ qua.")
+                  raise SystemExit(0)
+
+          next_dl = datetime.fromisoformat(next_ev["deadline_time"].replace("Z", "+00:00"))
+          if now >= next_dl:
+              print("Đã chạm deadline, giữ nguyên bản snapshot cuối.")
+              raise SystemExit(0)
+
+          gw = next_ev["id"]
+          solio_text = fetch("https://fpl.solioanalytics.com/api/data/latest.json")
+          json.loads(solio_text)  # Kiểm tra JSON hợp lệ
+
+          out = Path(f"cache/solio_gw{gw}.json")
+          out.parent.mkdir(parents=True, exist_ok=True)
+          out.write_text(solio_text, encoding="utf-8")
+          print(f"Đã lưu bản snapshot Solio cho GW{gw} lúc {now.isoformat()}")
+          EOF
+      - name: Commit snapshot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add cache/
+          git diff --staged --quiet || (git commit -m "Snapshot Solio xPts" && git pull --rebase && git push)

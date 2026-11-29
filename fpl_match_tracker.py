@@ -22,6 +22,7 @@ MAX_OPP_SUBS = 2                             # Số quyền thay dự bị tối
 SOLIO_URL = "https://fpl.solioanalytics.com/api/data/latest.json"
 FPL_BASE = "https://fantasy.premierleague.com/api"
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+POS_MAP = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
 # ============================================
 
 
@@ -149,7 +150,6 @@ def extract_solio_xpts(raw_json, target_gw, players_by_id):
 
         xp_val = None
 
-        # 1. Tìm trực tiếp theo key chứa đúng số GW
         for k in gw_keys:
             if k in rec:
                 v = rec[k]
@@ -163,7 +163,6 @@ def extract_solio_xpts(raw_json, target_gw, players_by_id):
                 if xp_val is not None:
                     break
 
-        # 2. Tìm trong cấu trúc lồng nhau
         if xp_val is None:
             for nest_k in ("predictions", "projections", "gws", "gameweeks", "xpts", "points", "data"):
                 nested = rec.get(nest_k)
@@ -198,7 +197,6 @@ def extract_solio_xpts(raw_json, target_gw, players_by_id):
                 if xp_val is not None:
                     break
 
-        # 3. Chỉ nhận cột phẳng khi xác nhận chắc chắn meta_gw == target_gw (tránh lấy nhầm vòng sau)
         if xp_val is None and meta_gw == target_gw:
             for flat_k in ("xpts", "xp", "expected_points", "pts", "ep", "predicted_points"):
                 xp_val = parse_float(rec.get(flat_k))
@@ -311,7 +309,22 @@ def get_fpl_context(gw_override=None, force_refresh_solio=False):
     if not gw:
         raise RuntimeError("Không xác định được Gameweek hiện tại.")
 
-    players = {p["id"]: {"name": p["web_name"], "pos": p["element_type"], "team": p["team"]} for p in bs["elements"]}
+    clubs = {t["id"]: {"short": t["short_name"], "code": t["code"]} for t in bs["teams"]}
+    players = {}
+    for p in bs["elements"]:
+        club = clubs.get(p["team"], {"short": "???", "code": 0})
+        photo_code = str(p.get("code") or str(p.get("photo", "")).replace(".jpg", ""))
+        players[p["id"]] = {
+            "name": p["web_name"],
+            "pos": p["element_type"],
+            "pos_name": POS_MAP.get(p["element_type"], "MID"),
+            "team": p["team"],
+            "club": club["short"],
+            "club_code": club["code"],
+            "cost": round((p.get("now_cost") or 0) / 10.0, 1),
+            "photo_code": photo_code,
+        }
+
     fixtures = requests.get(f"{FPL_BASE}/fixtures/?event={gw}", headers=HEADERS, timeout=20).json()
     live_raw = requests.get(f"{FPL_BASE}/event/{gw}/live/", headers=HEADERS, timeout=20).json()["elements"]
     live = {e["id"]: e["stats"] for e in live_raw}
@@ -362,17 +375,33 @@ def get_fpl_context(gw_override=None, force_refresh_solio=False):
 
 def analyze_team(team_info, gw, players, live, prov_bonus, team_status, xpts_map):
     tid = team_info["id"]
+    team_name = team_info.get("team", "").strip()
+
+    # Tự động lấy tên đội từ FPL API nếu cột Team Name trong Excel đang để trống
+    if not team_name:
+        try:
+            entry_meta = requests.get(f"{FPL_BASE}/entry/{tid}/", headers=HEADERS, timeout=10).json()
+            team_name = entry_meta.get("name") or ""
+        except Exception:
+            team_name = ""
+
     try:
         resp = requests.get(f"{FPL_BASE}/entry/{tid}/event/{gw}/picks/", headers=HEADERS, timeout=15)
         data = resp.json()
         if "picks" not in data:
             raise ValueError(data.get("detail", "Không có dữ liệu picks"))
     except Exception as e:
-        return {**team_info, "error": str(e), "net": 0, "gross": 0, "hits": 0, "chip": "", "cap": "", "remaining": [], "rem_xpts_total": 0.0, "proj_net": 0.0}
+        return {
+            **team_info, "team": team_name, "error": str(e),
+            "net": 0, "gross": 0, "hits": 0, "overall": 0, "chip": "", "cap": "",
+            "cap_info": None, "lineup": [], "remaining": [], "rem_xpts_total": 0.0, "proj_net": 0.0,
+        }
 
     picks = data["picks"]
     chip = data.get("active_chip") or ""
-    hits = data["entry_history"].get("event_transfers_cost", 0)
+    eh = data.get("entry_history", {})
+    hits = eh.get("event_transfers_cost", 0)
+    overall_pts = eh.get("total_points", 0)
 
     def p_pts(pid):
         return live.get(pid, {}).get("total_points", 0) + prov_bonus.get(pid, 0)
@@ -414,13 +443,20 @@ def analyze_team(team_info, gw, players, live, prov_bonus, team_status, xpts_map
 
     total_pts = 0
     remaining = []
+    lineup_details = []
+    cap_info = None
     rem_xpts_total = 0.0
 
     for p in active:
         pid = p["element"]
+        pmeta = players[pid]
         mult = cap_mult if pid == effective_cap_id else 1
-        total_pts += p_pts(pid) * mult
-        st = team_status(players[pid]["team"])
+        raw_pts = p_pts(pid)
+        scored_pts = raw_pts * mult
+        total_pts += scored_pts
+        st = team_status(pmeta["team"])
+
+        rem_xp = 0.0
         if st != "finished":
             base_xp = xpts_map.get(pid, 2.5)
             mins = p_min(pid)
@@ -433,24 +469,47 @@ def analyze_team(team_info, gw, players, live, prov_bonus, team_status, xpts_map
                     rem_frac = max(0.0, (90.0 - mins) / 90.0)
                     extra_60 = 1.0 if mins < 60 else 0.0
                     rem_xp = round(extra_60 + max(0.0, base_xp - 2.0) * rem_frac, 2)
-
             rem_xpts_total += rem_xp * mult
             remaining.append({
                 "id": pid,
-                "name": players[pid]["name"],
+                "name": pmeta["name"],
                 "mult": mult,
                 "status": st,
                 "xp": rem_xp,
             })
 
+        item = {
+            "id": pid,
+            "name": pmeta["name"],
+            "pos": pmeta["pos"],
+            "pos_name": pmeta["pos_name"],
+            "club": pmeta["club"],
+            "club_code": pmeta["club_code"],
+            "cost": pmeta["cost"],
+            "photo": pmeta["photo_code"],
+            "mult": mult,
+            "pts": scored_pts,
+            "raw_pts": raw_pts,
+            "status": st,
+            "xp": rem_xp,
+        }
+        lineup_details.append(item)
+        if pid == effective_cap_id:
+            cap_info = item
+
+    lineup_details.sort(key=lambda x: (x["pos"], -x["pts"], x["name"]))
     net = total_pts - hits
     return {
         **team_info,
+        "team": team_name,
         "net": net,
         "gross": total_pts,
         "hits": hits,
+        "overall": overall_pts,
         "chip": chip,
         "cap": players[effective_cap_id]["name"] if effective_cap_id else "",
+        "cap_info": cap_info,
+        "lineup": lineup_details,
         "remaining": remaining,
         "rem_xpts_total": round(rem_xpts_total, 2),
         "proj_net": round(net + rem_xpts_total, 2),
@@ -589,10 +648,10 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>FPL GW{gw} - Vietnam Team Live & Sub Optimizer</title>
+<title>FPL GW{gw} - Vietnam Team Live & Rivals Face-off</title>
 <style>
   * {{ box-sizing: border-box; }}
-  body {{ font-family: Segoe UI, Arial, sans-serif; background: #0f172a; color: #e2e8f0; margin: 16px; }}
+  body {{ font-family: Inter, Segoe UI, Arial, sans-serif; background: #0f172a; color: #e2e8f0; margin: 16px; }}
   h1 {{ margin: 0 0 6px 0; font-size: 21px; }}
   h2 {{ margin: 18px 0 10px 0; font-size: 16px; color: #f8fafc; }}
   .subtitle {{ font-size: 12.5px; color: #94a3b8; margin-bottom: 14px; line-height: 1.5; }}
@@ -604,10 +663,16 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
   .alert-box {{ background: #3b1219; border: 1px solid #ef4444; border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; }}
   .alert-title {{ font-weight: 700; color: #fca5a5; margin-bottom: 6px; font-size: 14px; }}
   .plan-box {{ background: #172554; border: 1px solid #3b82f6; border-radius: 10px; padding: 12px 16px; margin-bottom: 18px; }}
+  .section-bar {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin: 18px 0 10px 0; }}
+  .section-bar h2 {{ margin: 0; }}
+  .toggle-label {{ font-size: 12.5px; color: #cbd5e1; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; background: #1e293b; padding: 5px 10px; border-radius: 8px; border: 1px solid #334155; }}
   .table-wrap {{ width: 100%; overflow-x: auto; }}
   table {{ width: 100%; border-collapse: collapse; background: #1e293b; border-radius: 10px; overflow: hidden; margin-bottom: 18px; font-size: 13px; }}
   th, td {{ padding: 8px 9px; border-bottom: 1px solid #334155; text-align: left; vertical-align: top; }}
   th {{ background: #334155; color: #f8fafc; font-weight: 600; white-space: nowrap; }}
+  tr.match-row {{ transition: background 0.15s; }}
+  tr.match-row:hover {{ background: #26354d; }}
+  .hover-trigger {{ cursor: pointer; }}
   .win {{ color: #4ade80; font-weight: 700; }}
   .lose {{ color: #f87171; font-weight: 700; }}
   .draw {{ color: #facc15; font-weight: 700; }}
@@ -629,17 +694,150 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
   .btn-copy:hover {{ background: #0f766e; }}
   .btn-reset {{ background: #475569; }}
   .btn-reset:hover {{ background: #334155; }}
+  .btn-view {{ background: #4f46e5; padding: 3px 8px; font-size: 11px; margin-top: 5px; display: inline-block; }}
+  .btn-view:hover {{ background: #4338ca; }}
   .sub-active {{ background: #172554 !important; }}
   .opp-target {{ box-shadow: inset 4px 0 0 #ef4444; }}
   .grid2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }}
   @media (max-width: 1100px) {{ .grid2 {{ grid-template-columns: 1fr; }} }}
+
+  /* ===== RIVALS HOVER / PINNED POPOVER (Phong cách FPL Analysis Tools) ===== */
+  .rv-backdrop {{
+    display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.58);
+    backdrop-filter: blur(2px); z-index: 9998;
+  }}
+  .rv-backdrop.pinned {{ display: block; }}
+
+  .rv-popover {{
+    display: none; position: fixed; z-index: 9999;
+    width: min(860px, calc(100vw - 24px)); max-height: calc(100vh - 28px);
+    overflow-y: auto; background: #ffffff; color: #0f172a;
+    border-radius: 16px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(148, 163, 184, 0.35);
+    padding: 18px 20px; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    pointer-events: auto;
+  }}
+  .rv-popover.open {{ display: block; }}
+  .rv-popover.hover-mode {{
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4), 0 0 0 2px #6366f1;
+  }}
+
+  .rv-topbar {{
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; gap: 8px; flex-wrap: wrap;
+  }}
+  .rv-topbar-hint {{ font-size: 12px; color: #64748b; }}
+  .rv-close-btn {{
+    background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1;
+    border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }}
+  .rv-close-btn:hover {{ background: #e2e8f0; }}
+
+  .rv-head-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }}
+  @media (max-width: 680px) {{ .rv-head-grid {{ grid-template-columns: 1fr; }} }}
+
+  .rv-team-card {{
+    border-radius: 14px; padding: 14px 16px; background: #fafbff;
+    border: 1.5px solid #c7d2fe;
+  }}
+  .rv-team-card.rival {{
+    background: #fdfaff; border-color: #e9d5ff; text-align: right;
+  }}
+  .rv-label {{ font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: #4f46e5; }}
+  .rv-team-card.rival .rv-label {{ color: #9333ea; }}
+  .rv-team-title {{ font-size: 18px; font-weight: 800; color: #0f172a; margin: 3px 0 2px; display: flex; align-items: center; gap: 6px; }}
+  .rv-team-card.rival .rv-team-title {{ justify-content: flex-end; }}
+  .rv-team-link {{ color: #64748b; text-decoration: none; font-size: 13px; }}
+  .rv-team-link:hover {{ color: #4f46e5; }}
+  .rv-mgr-sub {{ font-size: 12.5px; color: #64748b; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid #e2e8f0; }}
+
+  .rv-score-row {{ display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }}
+  .rv-team-card.rival .rv-score-row {{ flex-direction: row-reverse; }}
+  .rv-pts-label {{ font-size: 10.5px; font-weight: 700; color: #64748b; letter-spacing: 0.4px; }}
+  .rv-pts-num {{ font-size: 32px; font-weight: 800; line-height: 1.05; color: #4f46e5; }}
+  .rv-team-card.rival .rv-pts-num {{ color: #9333ea; }}
+  .rv-delta-pill {{
+    display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 9px;
+    border-radius: 999px; margin-left: 6px; vertical-align: middle;
+  }}
+  .rv-delta-pos {{ background: #dcfce7; color: #15803d; border: 1px solid #86efac; }}
+  .rv-delta-neg {{ background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }}
+  .rv-delta-zero {{ background: #fef9c3; color: #a16207; border: 1px solid #fde047; }}
+  .rv-ovr-pill {{
+    background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 999px;
+    padding: 4px 10px; font-size: 12px; color: #475569; white-space: nowrap;
+  }}
+  .rv-ovr-pill b {{ color: #0f172a; }}
+
+  .rv-share-wrap {{ margin-bottom: 16px; }}
+  .rv-share-meta {{ display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 6px; font-weight: 600; }}
+  .rv-share-left {{ color: #4f46e5; }}
+  .rv-share-right {{ color: #9333ea; }}
+  .rv-shared-pill {{ background: #f8fafc; border: 1px solid #e2e8f0; color: #475569; padding: 2px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }}
+  .rv-share-bar {{ height: 7px; border-radius: 999px; background: #e9d5ff; overflow: hidden; display: flex; }}
+  .rv-share-fill-l {{ background: linear-gradient(90deg, #4f46e5, #6366f1); height: 100%; }}
+  .rv-share-fill-r {{ background: linear-gradient(90deg, #a855f7, #9333ea); height: 100%; flex: 1; }}
+
+  .rv-sec-head {{
+    display: flex; justify-content: space-between; align-items: center;
+    margin: 14px 0 8px; padding-top: 10px; border-top: 1px solid #f1f5f9;
+  }}
+  .rv-sec-title {{ font-size: 13.5px; font-weight: 800; color: #0f172a; display: flex; align-items: center; gap: 6px; }}
+  .rv-sec-sub {{ font-size: 11.5px; color: #64748b; }}
+
+  .rv-cap-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }}
+  @media (max-width: 680px) {{ .rv-cap-grid {{ grid-template-columns: 1fr; }} }}
+  .rv-cap-card {{
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; border-radius: 12px; background: #fafbff; border: 1px solid #c7d2fe;
+  }}
+  .rv-cap-card.rival {{ background: #fdfaff; border-color: #e9d5ff; }}
+
+  .rv-diff-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }}
+  @media (max-width: 680px) {{ .rv-diff-grid {{ grid-template-columns: 1fr; }} }}
+  .rv-diff-col {{ border: 1px solid #e2e8f0; border-radius: 12px; padding: 10px 12px; background: #ffffff; }}
+  .rv-diff-header {{
+    display: flex; justify-content: space-between; align-items: center;
+    padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid #f1f5f9;
+    font-size: 12.5px; font-weight: 700;
+  }}
+  .rv-diff-header.vn {{ color: #4f46e5; }}
+  .rv-diff-header.opp {{ color: #9333ea; }}
+
+  .rv-player-row {{
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 2px; border-bottom: 1px solid #f8fafc; gap: 8px;
+  }}
+  .rv-player-row:last-child {{ border-bottom: none; }}
+  .rv-p-left {{ display: flex; align-items: center; gap: 9px; min-width: 0; }}
+  .rv-avatar-wrap {{ position: relative; width: 38px; height: 42px; flex-shrink: 0; }}
+  .rv-avatar {{
+    width: 38px; height: 42px; object-fit: contain; object-position: bottom;
+    border-radius: 8px; background: #f1f5f9;
+  }}
+  .rv-club-badge {{
+    position: absolute; right: -3px; bottom: -2px; width: 16px; height: 16px;
+    background: #fff; border-radius: 50%; padding: 1px; box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+  }}
+  .rv-p-name {{ font-size: 13px; font-weight: 700; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .rv-p-meta {{ display: flex; align-items: center; gap: 5px; margin-top: 2px; font-size: 11px; color: #64748b; flex-wrap: wrap; }}
+  .rv-pos {{ font-size: 10px; font-weight: 800; padding: 1px 5px; border-radius: 4px; }}
+  .rv-pos-GKP {{ background: #fef3c7; color: #b45309; }}
+  .rv-pos-DEF {{ background: #dbeafe; color: #1d4ed8; }}
+  .rv-pos-MID {{ background: #dcfce7; color: #15803d; }}
+  .rv-pos-FWD {{ background: #fee2e2; color: #b91c1c; }}
+  .rv-cap-tag {{ background: #ffedd5; color: #c2410c; font-size: 10px; font-weight: 800; padding: 1px 5px; border-radius: 4px; }}
+  .rv-st-rem {{ background: #e0f2fe; color: #0369a1; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; }}
+  .rv-st-live {{ background: #dcfce7; color: #15803d; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; }}
+  .rv-p-pts {{ font-size: 14px; font-weight: 800; color: #4f46e5; white-space: nowrap; text-align: right; }}
+  .rv-p-pts.rival {{ color: #9333ea; }}
+  .rv-p-xp {{ font-size: 10.5px; color: #64748b; font-weight: 600; }}
 </style>
 </head>
 <body>
   <h1>FPL GW{gw} — Đối chiếu xPts, Xác suất Thắng & Tối ưu Thay Dự bị</h1>
   <div class="subtitle">
     Cập nhật lúc: <b>{updated_str}</b> | File: <b>{excel_name}</b> | Nguồn xPts: <b>{xpts_source}</b><br>
-    Điểm Net đã trừ Hits, gồm Bonus tạm tính (BPS) & Auto-sub cơ bản. Dấu <b>*</b> = đang thi đấu (In Play).
+    💡 Rê chuột vào bất kỳ cặp đấu nào (hoặc bấm <b>🔍 Soi</b> trên điện thoại) để mở thẻ đối đầu trực quan (Captaincy Face-off &amp; Starting Differentials).
   </div>
 
   <div class="summary" id="summary"></div>
@@ -669,7 +867,13 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
     </div>
   </div>
 
-  <h2>Bảng Đối chiếu 11 Cặp Đấu Chính Thức</h2>
+  <div class="section-bar">
+    <h2>Bảng Đối chiếu 11 Cặp Đấu Chính Thức</h2>
+    <label class="toggle-label">
+      <input type="checkbox" id="hoverToggle" checked>
+      Tự mở thẻ đối đầu khi rê chuột (Bấm vào dòng để ghim cố định)
+    </label>
+  </div>
   <div class="table-wrap">
     <table>
       <thead>
@@ -706,11 +910,18 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
     </div>
   </div>
 
+  <div id="rvBackdrop" class="rv-backdrop" onclick="closeRivalsModal()"></div>
+  <div id="rvPopover" class="rv-popover" onmouseenter="cancelHideRivals()" onmouseleave="scheduleHideRivals()"></div>
+
 <script>
 const DATA = {payload};
 let subChoices = {{}};
 let activePlanIdx = null;
 let lastRenderState = {{}};
+let rvHoverTimer = null;
+let rvHideTimer = null;
+let rvPinned = false;
+let rvCurrentIdx = null;
 
 function erf(x) {{
   const sign = x >= 0 ? 1 : -1;
@@ -805,6 +1016,237 @@ function analyzeOppAmbush(activeVnLineup) {{
   return {{ perMatchThreat, bestDrop, bestMoves }};
 }}
 
+/* ===== RIVALS CARD RENDERER ===== */
+function playerImgUrl(code) {{
+  return `https://resources.premierleague.com/premierleague/photos/players/110x140/p${{code}}.png`;
+}}
+function badgeImgUrl(code) {{
+  return `https://resources.premierleague.com/premierleague/badges/70/t${{code}}.png`;
+}}
+const FALLBACK_AVATAR = "https://resources.premierleague.com/premierleague/photos/players/110x140/Photo-Missing.png";
+
+function renderPlayerItem(p, isRival) {{
+  const capBadge = p.mult > 1 ? `<span class="rv-cap-tag">${{p.mult}}x (C)</span>` : '';
+  let stBadge = '';
+  if (p.status === 'to_play') stBadge = `<span class="rv-st-rem">Chưa đá • +${{(p.xp * p.mult).toFixed(1)}} xPts</span>`;
+  else if (p.status === 'in_play') stBadge = `<span class="rv-st-live">Đang đá* • +${{(p.xp * p.mult).toFixed(1)}}</span>`;
+
+  return `
+    <div class="rv-player-row">
+      <div class="rv-p-left">
+        <div class="rv-avatar-wrap">
+          <img class="rv-avatar" src="${{playerImgUrl(p.photo)}}" onerror="this.onerror=null;this.src='${{FALLBACK_AVATAR}}';" alt="">
+          ${{p.club_code ? `<img class="rv-club-badge" src="${{badgeImgUrl(p.club_code)}}" onerror="this.style.display='none';" alt="">` : ''}}
+        </div>
+        <div style="min-width:0;">
+          <div class="rv-p-name">${{p.name}} ${{capBadge}}</div>
+          <div class="rv-p-meta">
+            <span class="rv-pos rv-pos-${{p.pos_name}}">${{p.pos_name}}</span>
+            <span>${{p.club}} • £${{p.cost.toFixed(1)}}m</span>
+            ${{stBadge}}
+          </div>
+        </div>
+      </div>
+      <div class="rv-p-pts ${{isRival ? 'rival' : ''}}">
+        <div>${{p.pts}} pts</div>
+        ${{p.status !== 'finished' ? `<div class="rv-p-xp">xPts: ${{(p.xp * p.mult).toFixed(1)}}</div>` : ''}}
+      </div>
+    </div>`;
+}}
+
+function renderCapBox(cap, label, isRival) {{
+  if (!cap) {{
+    return `<div class="rv-cap-card ${{isRival ? 'rival' : ''}}"><span class="rv-sec-sub">Chưa có dữ liệu Captain</span></div>`;
+  }}
+  return `
+    <div class="rv-cap-card ${{isRival ? 'rival' : ''}}">
+      <div class="rv-p-left">
+        <div class="rv-avatar-wrap">
+          <img class="rv-avatar" src="${{playerImgUrl(cap.photo)}}" onerror="this.onerror=null;this.src='${{FALLBACK_AVATAR}}';" alt="">
+          ${{cap.club_code ? `<img class="rv-club-badge" src="${{badgeImgUrl(cap.club_code)}}" onerror="this.style.display='none';" alt="">` : ''}}
+        </div>
+        <div>
+          <div style="font-size:10.5px; font-weight:800; color:${{isRival ? '#9333ea' : '#4f46e5'}}; letter-spacing:0.4px;">
+            ${{label}} <span class="rv-cap-tag">${{cap.mult}}x</span>
+          </div>
+          <div class="rv-p-name" style="font-size:15px;">${{cap.name}}</div>
+          <div class="rv-p-meta">${{cap.club}} • £${{cap.cost.toFixed(1)}}m ${{cap.status !== 'finished' ? `• +${{(cap.xp * cap.mult).toFixed(1)}} xPts` : ''}}</div>
+        </div>
+      </div>
+      <div class="rv-p-pts ${{isRival ? 'rival' : ''}}" style="font-size:18px;">${{cap.pts}} pts</div>
+    </div>`;
+}}
+
+function buildRivalsCardHtml(matchIdx, isPinned) {{
+  const m = DATA.matches[matchIdx];
+  const chosenSubId = subChoices[matchIdx];
+  const vn = chosenSubId ? DATA.vn_subs.find(s => s.id === Number(chosenSubId)) : m.vn;
+  const opp = m.opp;
+  const pr = calcMatchProbs(vn, opp);
+
+  const delta = vn.net - opp.net;
+  const deltaCls = delta > 0 ? 'rv-delta-pos' : (delta < 0 ? 'rv-delta-neg' : 'rv-delta-zero');
+  const deltaTxt = delta > 0 ? `+${{delta}}pts` : `${{delta}}pts`;
+
+  const vnPos = Math.max(0, vn.net), oppPos = Math.max(0, opp.net);
+  const sumPts = vnPos + oppPos;
+  const shareL = sumPts > 0 ? Math.round((vnPos / sumPts) * 100) : 50;
+  const shareR = 100 - shareL;
+
+  const vnIds = new Set((vn.lineup || []).map(p => p.id));
+  const oppIds = new Set((opp.lineup || []).map(p => p.id));
+  const sharedCount = (vn.lineup || []).filter(p => oppIds.has(p.id)).length;
+  const totalStarters = Math.max((vn.lineup || []).length, 11);
+
+  const vnDiffs = (vn.lineup || []).filter(p => !oppIds.has(p.id));
+  const oppDiffs = (opp.lineup || []).filter(p => !vnIds.has(p.id));
+
+  const vnUrl = `https://fantasy.premierleague.com/entry/${{vn.id}}/event/${{DATA.gw}}`;
+  const oppUrl = `https://fantasy.premierleague.com/entry/${{opp.id}}/event/${{DATA.gw}}`;
+
+  return `
+    <div class="rv-topbar">
+      <div class="rv-topbar-hint">
+        <b>Cặp #${{m.no}}</b> ${{chosenSubId ? '• <span style="color:#2563eb;font-weight:700;">Đang mô phỏng Dự bị VN</span>' : ''}}
+        • Dự kiến cuối vòng: <b>${{vn.proj_net.toFixed(1)}} – ${{opp.proj_net.toFixed(1)}}</b> (Cửa thắng VN: <b>${{Math.round(pr.pw*100)}}%</b>)
+        ${{!isPinned ? ' • <i>Bấm vào dòng để ghim cố định</i>' : ''}}
+      </div>
+      <button class="rv-close-btn" onclick="closeRivalsModal()">✕ Đóng</button>
+    </div>
+
+    <div class="rv-head-grid">
+      <div class="rv-team-card">
+        <div class="rv-label">VIETNAM TEAM ${{vn.chip ? `• ${{vn.chip.toUpperCase()}}` : ''}}</div>
+        <div class="rv-team-title">
+          <span>${{vn.team || vn.mgr}}</span>
+          <a class="rv-team-link" href="${{vnUrl}}" target="_blank" title="Mở trên FPL chính thức">↗</a>
+        </div>
+        <div class="rv-mgr-sub">${{vn.mgr}} (ID: ${{vn.id}})${{vn.hits ? ` • Hits: -${{vn.hits}}` : ''}}</div>
+        <div class="rv-score-row">
+          <div>
+            <div class="rv-pts-label">GW ${{DATA.gw}} POINTS (NET)</div>
+            <div>
+              <span class="rv-pts-num">${{vn.net}}</span>
+              <span class="rv-delta-pill ${{deltaCls}}">${{deltaTxt}}</span>
+            </div>
+          </div>
+          <div class="rv-ovr-pill">Overall: <b>${{vn.overall || '—'}}</b></div>
+        </div>
+      </div>
+
+      <div class="rv-team-card rival">
+        <div class="rv-label">RIVAL TEAM ${{opp.chip ? `• ${{opp.chip.toUpperCase()}}` : ''}}</div>
+        <div class="rv-team-title">
+          <a class="rv-team-link" href="${{oppUrl}}" target="_blank" title="Mở trên FPL chính thức">↗</a>
+          <span>${{opp.team || opp.mgr}}</span>
+        </div>
+        <div class="rv-mgr-sub">${{opp.mgr}} (ID: ${{opp.id}})${{opp.hits ? ` • Hits: -${{opp.hits}}` : ''}}</div>
+        <div class="rv-score-row">
+          <div>
+            <div class="rv-pts-label">GW ${{DATA.gw}} POINTS (NET)</div>
+            <div class="rv-pts-num">${{opp.net}}</div>
+          </div>
+          <div class="rv-ovr-pill">Overall: <b>${{opp.overall || '—'}}</b></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="rv-share-wrap">
+      <div class="rv-share-meta">
+        <span class="rv-share-left">● ${{shareL}}% share</span>
+        <span class="rv-shared-pill">${{sharedCount}} / ${{totalStarters}} starters shared</span>
+        <span class="rv-share-right">${{shareR}}% share ●</span>
+      </div>
+      <div class="rv-share-bar">
+        <div class="rv-share-fill-l" style="width:${{shareL}}%"></div>
+        <div class="rv-share-fill-r"></div>
+      </div>
+    </div>
+
+    <div class="rv-sec-head">
+      <div class="rv-sec-title">👑 Captaincy Face-off</div>
+      <div class="rv-sec-sub">Double / Triple Points Multiplier</div>
+    </div>
+    <div class="rv-cap-grid">
+      ${{renderCapBox(vn.cap_info, 'VN CAPTAIN', false)}}
+      ${{renderCapBox(opp.cap_info, 'RIVAL CAPTAIN', true)}}
+    </div>
+
+    <div class="rv-diff-grid">
+      <div class="rv-diff-col">
+        <div class="rv-diff-header vn">
+          <span>🛡️ VN Starting Differentials (${{vnDiffs.length}})</span>
+          <span class="rv-sec-sub">Active Lineup</span>
+        </div>
+        ${{vnDiffs.length ? vnDiffs.map(p => renderPlayerItem(p, false)).join('') : '<div class="rv-sec-sub" style="padding:10px 0;">Không có cầu thủ khác biệt (trùng 100%).</div>'}}
+      </div>
+      <div class="rv-diff-col">
+        <div class="rv-diff-header opp">
+          <span>🔥 Rival Starting Differentials (${{oppDiffs.length}})</span>
+          <span class="rv-sec-sub">Active Lineup</span>
+        </div>
+        ${{oppDiffs.length ? oppDiffs.map(p => renderPlayerItem(p, true)).join('') : '<div class="rv-sec-sub" style="padding:10px 0;">Không có cầu thủ khác biệt (trùng 100%).</div>'}}
+      </div>
+    </div>
+  `;
+}}
+
+function scheduleShowRivals(idx) {{
+  if (rvPinned) return;
+  const toggle = document.getElementById('hoverToggle');
+  if (toggle && !toggle.checked) return;
+  clearTimeout(rvHideTimer);
+  clearTimeout(rvHoverTimer);
+  rvHoverTimer = setTimeout(() => {{
+    rvCurrentIdx = idx;
+    const pop = document.getElementById('rvPopover');
+    pop.innerHTML = buildRivalsCardHtml(idx, false);
+    pop.classList.add('open', 'hover-mode');
+  }}, 280);
+}}
+
+function cancelHideRivals() {{
+  clearTimeout(rvHideTimer);
+}}
+
+function scheduleHideRivals() {{
+  clearTimeout(rvHoverTimer);
+  if (rvPinned) return;
+  clearTimeout(rvHideTimer);
+  rvHideTimer = setTimeout(() => {{
+    if (!rvPinned) {{
+      const pop = document.getElementById('rvPopover');
+      pop.classList.remove('open', 'hover-mode');
+    }}
+  }}, 220);
+}}
+
+function openRivalsModal(idx, ev) {{
+  if (ev) ev.stopPropagation();
+  clearTimeout(rvHoverTimer);
+  clearTimeout(rvHideTimer);
+  rvPinned = true;
+  rvCurrentIdx = idx;
+  const pop = document.getElementById('rvPopover');
+  pop.innerHTML = buildRivalsCardHtml(idx, true);
+  pop.classList.remove('hover-mode');
+  pop.classList.add('open');
+  document.getElementById('rvBackdrop').classList.add('pinned');
+}}
+
+function closeRivalsModal() {{
+  rvPinned = false;
+  clearTimeout(rvHoverTimer);
+  clearTimeout(rvHideTimer);
+  document.getElementById('rvPopover').classList.remove('open', 'hover-mode');
+  document.getElementById('rvBackdrop').classList.remove('pinned');
+}}
+
+document.addEventListener('keydown', e => {{
+  if (e.key === 'Escape') closeRivalsModal();
+}});
+
+/* ===== MAIN DASHBOARD LOGIC ===== */
 function fmtRem(rem) {{
   return rem.map(p => `${{p.name}}${{p.mult > 1 ? '(C'+(p.mult===3?'3':'')+')' : ''}}${{p.status==='in_play' ? '*' : ''}} [${{(p.xp*p.mult).toFixed(1)}}]`).join(', ') || 'Hết';
 }}
@@ -936,31 +1378,36 @@ function render() {{
       }})
     ).join('');
 
+    const hoverEvents = `onmouseenter="scheduleShowRivals(${{idx}})" onmouseleave="scheduleHideRivals()" onclick="openRivalsModal(${{idx}}, event)"`;
+
     tbody.innerHTML += `
-      <tr class="${{chosenSubId ? 'sub-active' : ''}} ${{isTopOppTarget && threat.drop >= 0.15 ? 'opp-target' : ''}}">
-        <td><b>${{m.no}}</b></td>
-        <td>
+      <tr class="match-row ${{chosenSubId ? 'sub-active' : ''}} ${{isTopOppTarget && threat.drop >= 0.15 ? 'opp-target' : ''}}">
+        <td class="hover-trigger" ${{hoverEvents}}>
+          <b>${{m.no}}</b><br>
+          <button class="btn btn-view" onclick="openRivalsModal(${{idx}}, event)">🔍 Soi</button>
+        </td>
+        <td class="hover-trigger" ${{hoverEvents}}>
           <b>${{vn.mgr}}</b> <span class="rem">(${{vn.team}})</span>${{vn.chip ? `<span class="chip">${{vn.chip}}</span>` : ''}}<br>
           <span class="rem">C: ${{vn.cap}} | Còn: <b>${{vn.remaining.length}}</b> (+${{vn.rem_xpts_total.toFixed(1)}} xPts)</span>
         </td>
-        <td>
+        <td class="hover-trigger" ${{hoverEvents}}>
           <b>${{vn.net}}</b>${{vn.hits ? `<span class="hits">(-${{vn.hits}})</span>` : ''}} → <b style="color:#38bdf8">${{vn.proj_net.toFixed(1)}}</b>
         </td>
-        <td class="${{deltaCls}}">
+        <td class="hover-trigger ${{deltaCls}}" ${{hoverEvents}}>
           <div>Hiện tại: ${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</div>
           <div>Dự kiến: ${{pr.projMargin > 0 ? '+' : ''}}${{pr.projMargin.toFixed(1)}}</div>
         </td>
-        <td>
+        <td class="hover-trigger" ${{hoverEvents}}>
           <b class="${{pwPct >= 60 ? 'win' : (pwPct <= 40 ? 'lose' : 'draw')}}">${{pwPct}}%</b>
           <span class="rem">(EV: ${{pr.ev.toFixed(2)}})</span>
           <div class="bar-wrap"><div class="bar-fill" style="width:${{pwPct}}%"></div></div>
         </td>
-        <td>
-          <b>${{opp.mgr}}</b>${{opp.chip ? `<span class="chip">${{opp.chip}}</span>` : ''}}<br>
+        <td class="hover-trigger" ${{hoverEvents}}>
+          <b>${{opp.mgr}}</b> ${{opp.team ? `<span class="rem">(${{opp.team}})</span>` : ''}}${{opp.chip ? `<span class="chip">${{opp.chip}}</span>` : ''}}<br>
           <b>${{opp.net}}</b>${{opp.hits ? `<span class="hits">(-${{opp.hits}})</span>` : ''}} → <b>${{opp.proj_net.toFixed(1)}}</b>
           <span class="rem">(Còn ${{opp.remaining.length}})</span>
         </td>
-        <td>
+        <td class="hover-trigger" ${{hoverEvents}}>
           <div class="diff-vn">VN: ${{pr.diffA.join(', ') || '—'}}</div>
           <div class="diff-opp">ĐThủ: ${{pr.diffB.join(', ') || '—'}}</div>
         </td>
@@ -970,6 +1417,10 @@ function render() {{
   }});
 
   lastRenderState = {{ liveW, liveD, liveL, totalEv, ambush }};
+
+  if (rvPinned && rvCurrentIdx !== null) {{
+    document.getElementById('rvPopover').innerHTML = buildRivalsCardHtml(rvCurrentIdx, true);
+  }}
 
   document.getElementById('summary').innerHTML = `
     <div class="card">

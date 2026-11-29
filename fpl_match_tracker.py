@@ -1570,12 +1570,12 @@ function renderAll() {{
       return `<b>#${{m.no}}</b> (${{m.opp.mgr}} → <b>${{s.mgr}}</b>)`;
     }}).join(' • ');
     const srcNote = confirmedSource === 'github'
-      ? 'Đã đồng bộ chính thức trên GitHub — cả team mở link gốc đều thấy đội hình hai chiều này.'
+      ? 'Đã cập nhật việc thay người.'
       : 'Đã khóa trên máy bạn & gắn vào link URL. Bấm <b>Lưu chốt lên GitHub</b> để cố định cho cả team ở link gốc.';
     banner.className = 'confirm-banner show';
     banner.innerHTML = `
       <div class="confirm-banner-text">
-        <div>✅ <b>ĐANG THEO DÕI KẾT QUẢ THỰC TẾ HAI CHIỀU:</b></div>
+        <div>✅ <b>ĐANG THEO DÕI KẾT QUẢ TRỰC TIẾP:</b></div>
         ${{vnSum ? `<div>• <b>VN thay (${{usedVnSubs.length}}/${{DATA.max_vn_subs}}):</b> ${{vnSum}}</div>` : ''}}
         ${{oppSum ? `<div>• <b>Đối thủ thay (${{usedOppSubs.length}}/${{DATA.max_opp_subs}}):</b> ${{oppSum}}</div>` : ''}}
         <div style="font-size:11.5px; color:#a7f3d0; margin-top:2px;">${{srcNote}}</div>

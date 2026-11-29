@@ -1,0 +1,41 @@
+name: 2. Update FPL Live Dashboard
+
+on:
+  push:
+    paths:
+      - "matchups/**"
+  schedule:
+    - cron: "*/30 11-22 * * 6,0"  # Tự cập nhật mỗi 30 phút (18:00-05:00 giờ VN, Thứ 7 & CN)
+  workflow_dispatch:
+    inputs:
+      gw:
+        description: "Số Gameweek (để trống = tự động lấy vòng hiện tại)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build_dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Generate Live HTML Dashboard
+        run: |
+          if [ -n "${{ github.event.inputs.gw }}" ]; then
+            python fpl_match_tracker.py --no-browser --gw=${{ github.event.inputs.gw }}
+          else
+            python fpl_match_tracker.py --no-browser
+          fi
+      - name: Publish index.html to GitHub Pages
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add index.html cache/
+          git diff --staged --quiet || (git commit -m "Update live dashboard" && git pull --rebase && git push)

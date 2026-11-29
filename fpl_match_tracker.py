@@ -27,34 +27,49 @@ POS_MAP = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
 # ============================================
 
 
-def find_excel_file(gw=None, explicit_path=None):
-    """Tự động tìm file Excel khớp GW hiện tại trong thư mục matchups/ (hoặc thư mục hiện tại)."""
+def extract_gw_from_name(path_obj):
+    m = re.search(r"gw\s*0*(\d+)\b", path_obj.stem, re.IGNORECASE)
+    return int(m.group(1)) if m else None
+
+
+def resolve_gw_and_excel(fpl_current_gw, gw_override=None, explicit_path=None):
+    """
+    Xác định file Excel và Gameweek thực tế cần hiển thị:
+    - Nếu có file khớp GW hiện tại -> chạy GW hiện tại.
+    - Nếu đã qua deadline vòng mới (VD: GW13) nhưng CHƯA upload file Excel GW13 ->
+      tự giữ nguyên vòng gần nhất đã có file (VD: GW12) ở chế độ Chung cuộc & báo chờ Excel GW13,
+      tránh kéo nhầm điểm GW13 đắp lên danh sách cặp đấu GW12.
+    """
     if explicit_path:
         p = Path(explicit_path)
         if not p.exists():
             raise FileNotFoundError(f"Không tìm thấy file Excel: {p}")
-        return p
+        gw = gw_override or extract_gw_from_name(p) or fpl_current_gw
+        return gw, p, False
 
     search_dirs = [d for d in (MATCHUPS_DIR, Path(".")) if d.exists()]
     candidates = []
     for d in search_dirs:
         candidates.extend(sorted(d.glob("*.xlsx")))
-
     candidates = [c for c in candidates if not c.name.startswith("~$")]
     if not candidates:
         raise FileNotFoundError("Không tìm thấy file .xlsx nào trong thư mục matchups/ hoặc thư mục gốc.")
 
-    if gw is not None:
-        gw_pattern = re.compile(rf"gw\s*0*{gw}\b", re.IGNORECASE)
-        matched = [c for c in candidates if gw_pattern.search(c.stem)]
-        if matched:
-            return matched[-1]
+    target_gw = gw_override or fpl_current_gw
+    matched = [c for c in candidates if extract_gw_from_name(c) == target_gw]
+    if matched:
+        return target_gw, matched[-1], False
 
-    def sort_key(path):
-        m = re.search(r"gw\s*(\d+)", path.stem, re.IGNORECASE)
-        return (int(m.group(1)) if m else -1, path.stat().st_mtime)
+    if gw_override is not None:
+        return gw_override, max(candidates, key=lambda p: p.stat().st_mtime), False
 
-    return max(candidates, key=sort_key)
+    dated_files = [(extract_gw_from_name(c), c) for c in candidates]
+    past_files = [(g, c) for g, c in dated_files if g is not None and g <= fpl_current_gw]
+    if past_files:
+        best_gw, best_file = max(past_files, key=lambda x: (x[0], x[1].stat().st_mtime))
+        return best_gw, best_file, (best_gw < fpl_current_gw)
+
+    return fpl_current_gw, max(candidates, key=lambda p: p.stat().st_mtime), False
 
 
 def load_confirmed_subs(gw):
@@ -325,11 +340,19 @@ def load_xpts(bs_data, fixtures, gw, players_by_id, force_refresh_solio=False):
     return merged, source_label
 
 
-def get_fpl_context(gw_override=None, force_refresh_solio=False):
+def get_fpl_context(gw_override=None, explicit_excel=None, force_refresh_solio=False):
     bs = requests.get(f"{FPL_BASE}/bootstrap-static/", headers=HEADERS, timeout=20).json()
-    gw = gw_override or next((e["id"] for e in bs["events"] if e["is_current"]), None)
-    if not gw:
+    fpl_current_ev = next((e for e in bs["events"] if e["is_current"]), None)
+    if not fpl_current_ev:
         raise RuntimeError("Không xác định được Gameweek hiện tại.")
+
+    fpl_current_gw = fpl_current_ev["id"]
+    fpl_next_ev = next((e for e in bs["events"] if e["is_next"]), None)
+
+    gw, excel_path, waiting_for_current_gw = resolve_gw_and_excel(
+        fpl_current_gw, gw_override=gw_override, explicit_path=explicit_excel
+    )
+    ev_info = next((e for e in bs["events"] if e["id"] == gw), fpl_current_ev)
 
     clubs = {t["id"]: {"short": t["short_name"], "code": t["code"]} for t in bs["teams"]}
     players = {}
@@ -351,7 +374,15 @@ def get_fpl_context(gw_override=None, force_refresh_solio=False):
     live_raw = requests.get(f"{FPL_BASE}/event/{gw}/live/", headers=HEADERS, timeout=20).json()["elements"]
     live = {e["id"]: e["stats"] for e in live_raw}
 
-    xpts_map, xpts_source = load_xpts(bs, fixtures, gw, players, force_refresh_solio=force_refresh_solio)
+    # Xác định trạng thái kết thúc vòng đấu
+    all_fx_finished = bool(fixtures) and all(f.get("finished_provisional") or f.get("finished") for f in fixtures)
+    gw_finished = bool(ev_info.get("finished")) or all_fx_finished
+    gw_official = bool(ev_info.get("finished")) and bool(ev_info.get("data_checked"))
+
+    if gw_finished:
+        xpts_map, xpts_source = {}, "Vòng đấu đã kết thúc (Điểm chung cuộc)"
+    else:
+        xpts_map, xpts_source = load_xpts(bs, fixtures, gw, players, force_refresh_solio=force_refresh_solio)
 
     team_fixtures = defaultdict(list)
     prov_bonus = defaultdict(int)
@@ -392,7 +423,26 @@ def get_fpl_context(gw_override=None, force_refresh_solio=False):
             return "in_play"
         return "to_play"
 
-    return gw, players, live, prov_bonus, team_status, xpts_map, xpts_source
+    next_expected_gw = fpl_current_gw if waiting_for_current_gw else (fpl_next_ev["id"] if fpl_next_ev else gw + 1)
+    next_deadline_vn = ""
+    if not waiting_for_current_gw and fpl_next_ev and fpl_next_ev.get("deadline_time"):
+        try:
+            dt_utc = datetime.fromisoformat(fpl_next_ev["deadline_time"].replace("Z", "+00:00"))
+            dt_vn = dt_utc.astimezone(timezone(timedelta(hours=7)))
+            next_deadline_vn = dt_vn.strftime("%H:%M %d/%m/%Y (GMT+7)")
+        except Exception:
+            next_deadline_vn = ""
+
+    gw_meta = {
+        "gw": gw,
+        "fpl_current_gw": fpl_current_gw,
+        "gw_finished": gw_finished,
+        "gw_official": gw_official,
+        "waiting_for_current_gw": waiting_for_current_gw,
+        "next_expected_gw": next_expected_gw,
+        "next_deadline_vn": next_deadline_vn,
+    }
+    return gw_meta, excel_path, players, live, prov_bonus, team_status, xpts_map, xpts_source
 
 
 def analyze_team(team_info, gw, players, live, prov_bonus, team_status, xpts_map):
@@ -570,7 +620,6 @@ def match_win_probs(team_a, team_b):
 
 
 def calc_base_ev(matches_data, vn_subs_data, opp_subs_data, server_vn_subs=None, server_opp_subs=None):
-    """Tính tổng EV ban đầu (sau khi áp dụng các thay đổi 2 chiều đã chốt trên GitHub nếu có)."""
     server_vn_subs = server_vn_subs or {}
     server_opp_subs = server_opp_subs or {}
     vn_by_id = {s["id"]: s for s in vn_subs_data}
@@ -586,11 +635,18 @@ def calc_base_ev(matches_data, vn_subs_data, opp_subs_data, server_vn_subs=None,
     return round(total_ev, 2)
 
 
-def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs_data, base_ev, server_vn_subs, server_opp_subs, has_server_subs_file):
+def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs_data, base_ev, server_vn_subs, server_opp_subs, has_server_subs_file):
+    gw = gw_meta["gw"]
     vn_tz = timezone(timedelta(hours=7))
     updated_str = datetime.now(vn_tz).strftime("%H:%M %d/%m/%Y (GMT+7)")
     payload = json.dumps({
         "gw": gw,
+        "fpl_current_gw": gw_meta["fpl_current_gw"],
+        "gw_finished": gw_meta["gw_finished"],
+        "gw_official": gw_meta["gw_official"],
+        "waiting_for_current_gw": gw_meta["waiting_for_current_gw"],
+        "next_expected_gw": gw_meta["next_expected_gw"],
+        "next_deadline_vn": gw_meta["next_deadline_vn"],
         "updated": updated_str,
         "excel_name": excel_name,
         "xpts_source": xpts_source,
@@ -607,23 +663,52 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
         "base_ev": base_ev,
     }, ensure_ascii=False)
 
+    page_title = (
+        f"FPL GW{gw} — Kết Quả Chung Cuộc"
+        if gw_meta["gw_finished"]
+        else f"FPL GW{gw} — Theo dõi Live & Thay Dự bị Hai Chiều"
+    )
+    h1_badge = (
+        '<span class="status-pill pill-final">🏆 KẾT QUẢ CHUNG CUỘC</span>'
+        if gw_meta["gw_official"]
+        else (
+            '<span class="status-pill pill-final-prov">🏁 CHUNG CUỘC (TẠM TÍNH)</span>'
+            if gw_meta["gw_finished"]
+            else '<span class="status-pill pill-live">● ĐANG DIỄN RA (LIVE)</span>'
+        )
+    )
+
     html = f"""<!DOCTYPE html>
 <html lang="vi">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>FPL GW{gw} - Vietnam Team Live & Two-Way Sub Tracker</title>
+<title>{page_title}</title>
 <style>
   * {{ box-sizing: border-box; }}
   body {{ font-family: Inter, Segoe UI, Arial, sans-serif; background: #0f172a; color: #e2e8f0; margin: 16px; }}
-  h1 {{ margin: 0 0 6px 0; font-size: 21px; }}
+  h1 {{ margin: 0 0 6px 0; font-size: 21px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
   h2 {{ margin: 18px 0 10px 0; font-size: 16px; color: #f8fafc; }}
+  .status-pill {{ font-size: 11.5px; font-weight: 800; padding: 3px 10px; border-radius: 999px; letter-spacing: 0.4px; }}
+  .pill-live {{ background: #14532d; color: #4ade80; border: 1px solid #22c55e; }}
+  .pill-final {{ background: #713f12; color: #fde047; border: 1px solid #eab308; }}
+  .pill-final-prov {{ background: #1e3a8a; color: #93c5fd; border: 1px solid #3b82f6; }}
   .subtitle {{ font-size: 12.5px; color: #94a3b8; margin-bottom: 14px; line-height: 1.5; }}
   .summary {{ display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }}
   .card {{ background: #1e293b; padding: 12px 16px; border-radius: 10px; border: 1px solid #334155; min-width: 185px; flex: 1; }}
   .card-title {{ font-size: 12px; color: #94a3b8; margin-bottom: 4px; }}
   .score-big {{ font-size: 22px; font-weight: 700; color: #38bdf8; }}
   .score-sub {{ font-size: 12px; color: #cbd5e1; margin-top: 2px; }}
+  .waiting-banner {{
+    background: linear-gradient(90deg, #1e1b4b, #312e81); border: 1px solid #6366f1;
+    border-radius: 10px; padding: 12px 16px; margin-bottom: 14px;
+    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  }}
+  .waiting-banner.urgent {{
+    background: linear-gradient(90deg, #431407, #7c2d12); border-color: #f97316;
+  }}
+  .waiting-text {{ font-size: 13px; color: #e0e7ff; line-height: 1.5; }}
+  .waiting-banner.urgent .waiting-text {{ color: #ffedd5; }}
   .alert-box {{ background: #3b1219; border: 1px solid #ef4444; border-radius: 10px; padding: 12px 16px; margin-bottom: 14px; }}
   .alert-title {{ font-weight: 700; color: #fca5a5; margin-bottom: 6px; font-size: 14px; }}
   .confirm-banner {{
@@ -647,6 +732,10 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
   .win {{ color: #4ade80; font-weight: 700; }}
   .lose {{ color: #f87171; font-weight: 700; }}
   .draw {{ color: #facc15; font-weight: 700; }}
+  .res-pill {{ display: inline-block; font-size: 11.5px; font-weight: 800; padding: 3px 9px; border-radius: 6px; white-space: nowrap; }}
+  .res-win {{ background: #14532d; color: #4ade80; border: 1px solid #22c55e; }}
+  .res-lose {{ background: #7f1d1d; color: #fca5a5; border: 1px solid #ef4444; }}
+  .res-draw {{ background: #713f12; color: #fde047; border: 1px solid #eab308; }}
   .chip {{ display: inline-block; background: #7c3aed; color: #fff; font-size: 10.5px; padding: 1px 5px; border-radius: 4px; margin-left: 4px; }}
   .badge-sub-in {{ display: inline-block; background: #059669; color: #fff; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; margin-left: 4px; }}
   .badge-sub-draft {{ display: inline-block; background: #2563eb; color: #fff; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; margin-left: 4px; }}
@@ -670,13 +759,15 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
   .sub-lbl-opp {{ background: #7e22ce; color: #f3e8ff; }}
   select {{ background: #0f172a; color: #f8fafc; border: 1px solid #475569; padding: 3px 5px; border-radius: 6px; font-size: 11.5px; width: 150px; }}
   select.sel-opp {{ border-color: #7e22ce; }}
-  .btn {{ background: #2563eb; color: #fff; border: none; padding: 6px 11px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; }}
+  .btn {{ background: #2563eb; color: #fff; border: none; padding: 6px 11px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; text-decoration: none; display: inline-block; }}
   .btn:hover {{ background: #1d4ed8; }}
   .btn:disabled {{ opacity: 0.45; cursor: not-allowed; }}
   .btn-confirm {{ background: #16a34a; }}
   .btn-confirm:hover {{ background: #15803d; }}
   .btn-github {{ background: #7c3aed; }}
   .btn-github:hover {{ background: #6d28d9; }}
+  .btn-upload {{ background: #ea580c; }}
+  .btn-upload:hover {{ background: #c2410c; }}
   .btn-active {{ background: #16a34a; }}
   .btn-copy {{ background: #0d9488; }}
   .btn-copy:hover {{ background: #0f766e; }}
@@ -688,14 +779,12 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
   .sub-confirmed {{ background: #0b3b2c !important; }}
   .opp-sub-row {{ box-shadow: inset -4px 0 0 #a855f7; }}
   .opp-target {{ box-shadow: inset 4px 0 0 #ef4444; }}
+  .hidden {{ display: none !important; }}
   .grid2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }}
   @media (max-width: 1100px) {{ .grid2 {{ grid-template-columns: 1fr; }} }}
 
-  /* ===== RIVALS HOVER / PINNED POPOVER (Phong cách FPL Analysis Tools) ===== */
-  .rv-backdrop {{
-    display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.58);
-    backdrop-filter: blur(2px); z-index: 9998;
-  }}
+  /* ===== RIVALS HOVER / PINNED POPOVER ===== */
+  .rv-backdrop {{ display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.58); backdrop-filter: blur(2px); z-index: 9998; }}
   .rv-backdrop.pinned {{ display: block; }}
   .rv-popover {{
     display: none; position: fixed; z-index: 9999;
@@ -776,18 +865,19 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
 </style>
 </head>
 <body>
-  <h1>FPL GW{gw} — Đối chiếu xPts, Xác suất Thắng & Theo dõi Thay Dự bị Hai Chiều</h1>
+  <h1><span>FPL GW{gw} — Vietnam Team Matchup</span> {h1_badge}</h1>
   <div class="subtitle">
     Cập nhật lúc: <b>{updated_str}</b> | File: <b>{excel_name}</b> | Nguồn xPts: <b>{xpts_source}</b>
   </div>
 
   <div class="summary" id="summary"></div>
+  <div id="waitingBanner"></div>
   <div id="confirmBanner" class="confirm-banner"></div>
   <div id="oppAlertBox"></div>
 
   <!-- 1. BẢNG ĐỐI CHIẾU 11 CẶP ĐẤU CHÍNH THỨC -->
   <div class="section-bar">
-    <h2>Bảng Đối chiếu 11 Cặp Đấu Chính Thức</h2>
+    <h2 id="mainTableTitle">Bảng Đối chiếu 11 Cặp Đấu Chính Thức</h2>
     <div class="toolbar-actions">
       <label class="toggle-label">
         <input type="checkbox" id="hoverToggle">
@@ -800,25 +890,13 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
   </div>
   <div class="table-wrap">
     <table>
-      <thead>
-        <tr>
-          <th>#</th>
-          <th>Vietnam Team</th>
-          <th>Net → Dự kiến</th>
-          <th>Chênh (Dự kiến)</th>
-          <th>Xác suất VN Thắng</th>
-          <th>Đối thủ (Net → Dự kiến)</th>
-          <th>Khác biệt còn lại (+xPts)</th>
-          <th>Cảnh báo Dự bị Đối thủ</th>
-          <th>Thay Dự bị (VN / Đối thủ)</th>
-        </tr>
-      </thead>
+      <thead id="matchHead"></thead>
       <tbody id="matchBody"></tbody>
     </table>
   </div>
 
-  <!-- 2. TOP 5 PHƯƠNG ÁN THAY DỰ BỊ VN TỐI ƯU (TỰ TÍNH LẠI THEO DỰ BỊ ĐỐI THỦ) -->
-  <div class="plan-box">
+  <!-- 2. TOP 5 PHƯƠNG ÁN THAY DỰ BỊ VN TỐI ƯU (TỰ ẨN KHI VÒNG ĐẤU ĐÃ KẾT THÚC) -->
+  <div class="plan-box" id="topPlansSection">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
       <div style="font-weight:700; color:#93c5fd; font-size:14.5px;" id="topPlansTitle">Top 5 Phương án Thay Dự bị VN Tối ưu</div>
       <span class="rem">Tự động cập nhật lại nếu bạn nhập dự bị của Đối thủ ở cột cuối bảng trên</span>
@@ -841,16 +919,16 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
 
   <div class="grid2">
     <div class="table-wrap">
-      <h2>Dự bị Vietnam Team (Xếp theo Điểm Dự kiến)</h2>
+      <h2 id="vnSubTitle">Dự bị Vietnam Team</h2>
       <table>
-        <thead><tr><th>HLV / Đội</th><th>Net</th><th>+xPts còn lại</th><th>Dự kiến</th><th>Danh sách còn lại</th></tr></thead>
+        <thead id="vnSubHead"></thead>
         <tbody id="vnSubBody"></tbody>
       </table>
     </div>
     <div class="table-wrap">
-      <h2>Dự bị Đối thủ (Xếp theo Điểm Dự kiến)</h2>
+      <h2 id="oppSubTitle">Dự bị Đối thủ</h2>
       <table>
-        <thead><tr><th>HLV / Đội</th><th>Net</th><th>+xPts còn lại</th><th>Dự kiến</th><th>Danh sách còn lại</th></tr></thead>
+        <thead id="oppSubHead"></thead>
         <tbody id="oppSubBody"></tbody>
       </table>
     </div>
@@ -867,6 +945,7 @@ let vnSubChoices = {{}};    // matchIdx -> String(vnSubId)
 let oppSubChoices = {{}};   // matchIdx -> String(oppSubId)
 let isConfirmed = false;
 let confirmedSource = '';   // 'github' | 'url' | 'local'
+let editFinalSubs = false;  // Cho phép mở chỉnh sửa bổ sung khi vòng đã xong nếu quên lưu trước đó
 let activePlanIdx = null;
 let currentTopPlans = [];
 let lastRenderState = {{}};
@@ -905,7 +984,6 @@ function mapToChoiceObj(rawMap, validList) {{
 }}
 
 function initSubstitutions() {{
-  // 1. Ưu tiên đọc từ URL (?vn=1:626504&opp=3:362417 hoặc legacy ?subs=...)
   const params = new URLSearchParams(window.location.search);
   const urlVn = params.get('vn') || params.get('subs');
   const urlOpp = params.get('opp');
@@ -919,7 +997,6 @@ function initSubstitutions() {{
     }}
   }}
 
-  // 2. Đọc từ file matchups/subs_gw{gw}.json đã lưu trên GitHub
   const srvVn = mapToChoiceObj(DATA.server_vn_subs, DATA.vn_subs);
   const srvOpp = mapToChoiceObj(DATA.server_opp_subs, DATA.opp_subs);
   if (Object.keys(srvVn).length || Object.keys(srvOpp).length) {{
@@ -930,7 +1007,6 @@ function initSubstitutions() {{
     return;
   }}
 
-  // 3. Đọc từ localStorage
   try {{
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
     if (saved) {{
@@ -970,10 +1046,11 @@ function confirmSubstitutions() {{
   const vnMap = choicesToMatchNoMap(vnSubChoices);
   const oppMap = choicesToMatchNoMap(oppSubChoices);
   if (!Object.keys(vnMap).length && !Object.keys(oppMap).length) {{
-    alert('Bạn chưa chọn đội dự bị nào (của VN hoặc Đối thủ) ở cột cuối.');
+    alert('Bạn chưa chọn đội dự bị nào (của VN hoặc Đối thủ).');
     return;
   }}
   isConfirmed = true;
+  editFinalSubs = false;
   confirmedSource = 'local';
   try {{
     localStorage.setItem(STORAGE_KEY, JSON.stringify({{ gw: DATA.gw, vn_subs: vnMap, opp_subs: oppMap, savedAt: new Date().toISOString() }}));
@@ -985,8 +1062,15 @@ function confirmSubstitutions() {{
 function unlockSubstitutions() {{
   isConfirmed = false;
   confirmedSource = '';
+  if (DATA.gw_finished) editFinalSubs = true;
   try {{ localStorage.removeItem(STORAGE_KEY); }} catch (e) {{}}
   syncUrlWithSubs(false);
+  renderAll();
+}}
+
+function toggleEditFinalSubs() {{
+  editFinalSubs = !editFinalSubs;
+  if (editFinalSubs) isConfirmed = false;
   renderAll();
 }}
 
@@ -1203,8 +1287,10 @@ const FALLBACK_AVATAR = "https://resources.premierleague.com/premierleague/photo
 function renderPlayerItem(p, isRival) {{
   const capBadge = p.mult > 1 ? `<span class="rv-cap-tag">${{p.mult}}x (C)</span>` : '';
   let stBadge = '';
-  if (p.status === 'to_play') stBadge = `<span class="rv-st-rem">Chưa đá • +${{(p.xp * p.mult).toFixed(1)}} xPts</span>`;
-  else if (p.status === 'in_play') stBadge = `<span class="rv-st-live">Đang đá* • +${{(p.xp * p.mult).toFixed(1)}}</span>`;
+  if (!DATA.gw_finished) {{
+    if (p.status === 'to_play') stBadge = `<span class="rv-st-rem">Chưa đá • +${{(p.xp * p.mult).toFixed(1)}} xPts</span>`;
+    else if (p.status === 'in_play') stBadge = `<span class="rv-st-live">Đang đá* • +${{(p.xp * p.mult).toFixed(1)}}</span>`;
+  }}
 
   return `
     <div class="rv-player-row">
@@ -1224,7 +1310,7 @@ function renderPlayerItem(p, isRival) {{
       </div>
       <div class="rv-p-pts ${{isRival ? 'rival' : ''}}">
         <div>${{p.pts}} pts</div>
-        ${{p.status !== 'finished' ? `<div class="rv-p-xp">xPts: ${{(p.xp * p.mult).toFixed(1)}}</div>` : ''}}
+        ${{(!DATA.gw_finished && p.status !== 'finished') ? `<div class="rv-p-xp">xPts: ${{(p.xp * p.mult).toFixed(1)}}</div>` : ''}}
       </div>
     </div>`;
 }}
@@ -1245,7 +1331,7 @@ function renderCapBox(cap, label, isRival) {{
             ${{label}} <span class="rv-cap-tag">${{cap.mult}}x</span>
           </div>
           <div class="rv-p-name" style="font-size:15px;">${{cap.name}}</div>
-          <div class="rv-p-meta">${{cap.club}} • £${{cap.cost.toFixed(1)}}m ${{cap.status !== 'finished' ? `• +${{(cap.xp * cap.mult).toFixed(1)}} xPts` : ''}}</div>
+          <div class="rv-p-meta">${{cap.club}} • £${{cap.cost.toFixed(1)}}m ${{(!DATA.gw_finished && cap.status !== 'finished') ? `• +${{(cap.xp * cap.mult).toFixed(1)}} xPts` : ''}}</div>
         </div>
       </div>
       <div class="rv-p-pts ${{isRival ? 'rival' : ''}}" style="font-size:18px;">${{cap.pts}} pts</div>
@@ -1284,11 +1370,14 @@ function buildRivalsCardHtml(matchIdx, isPinned) {{
   if (chosenVnId) tags.push(`<span style="color:#059669;font-weight:700;">VN thay: ${{vn.mgr}} (ra ${{m.vn.mgr}})</span>`);
   if (chosenOppId) tags.push(`<span style="color:#9333ea;font-weight:700;">ĐT thay: ${{opp.mgr}} (ra ${{m.opp.mgr}})</span>`);
 
+  const topMeta = DATA.gw_finished
+    ? `• Kết quả chung cuộc: <b>${{vn.net}} – ${{opp.net}}</b> (${{delta > 0 ? 'VN Thắng' : (delta < 0 ? 'Đối thủ Thắng' : 'Hòa')}})`
+    : `• Dự kiến: <b>${{vn.proj_net.toFixed(1)}} – ${{opp.proj_net.toFixed(1)}}</b> (Cửa thắng VN: <b>${{Math.round(pr.pw*100)}}%</b>)`;
+
   return `
     <div class="rv-topbar">
       <div class="rv-topbar-hint">
-        <b>Cặp #${{m.no}}</b> ${{tags.length ? '• ' + tags.join(' • ') : ''}}
-        • Dự kiến: <b>${{vn.proj_net.toFixed(1)}} – ${{opp.proj_net.toFixed(1)}}</b> (Cửa thắng VN: <b>${{Math.round(pr.pw*100)}}%</b>)
+        <b>Cặp #${{m.no}}</b> ${{tags.length ? '• ' + tags.join(' • ') : ''}} ${{topMeta}}
       </div>
       <button class="rv-close-btn" onclick="closeRivalsModal()">✕ Đóng</button>
     </div>
@@ -1462,52 +1551,83 @@ function onOppSub(idx, val) {{
 
 function copyReport() {{
   const st = lastRenderState;
-  const lines = [
-    `📊 CẬP NHẬT FPL GW${{DATA.gw}} (${{DATA.updated}})`,
-    `• Tỷ số hiện tại: VN ${{st.liveW}} – ${{st.liveL}} Đối thủ (Hòa ${{st.liveD}})`,
-    `• Tỷ số kỳ vọng (xPts): VN ${{st.totalEv.toFixed(2)}} – ${{(11 - st.totalEv).toFixed(2)}} Đối thủ`,
-  ];
   const activeVnSubs = Object.entries(vnSubChoices);
   const activeOppSubs = Object.entries(oppSubChoices);
 
-  if (activeVnSubs.length) {{
-    lines.push(isConfirmed ? `✅ THAY DỰ BỊ VN (ĐÃ CHỐT):` : `🔄 Dự bị VN đang thử:`);
-    activeVnSubs.forEach(([idx, sid]) => {{
-      const m = DATA.matches[Number(idx)];
-      const s = DATA.vn_subs.find(x => x.id === Number(sid));
-      lines.push(`  - Cặp #${{m.no}} (${{m.vn.mgr}}) -> ${{s.mgr}} (${{s.net}}->${{s.proj_net.toFixed(1)}}đ)`);
-    }});
-  }} else if (currentTopPlans.length) {{
-    const p1 = currentTopPlans[0];
-    lines.push(`💡 Gợi ý thay VN tối ưu #1 (EV -> ${{p1.newTotalEv.toFixed(2)}}, +${{p1.gain.toFixed(2)}}):`);
-    p1.moves.forEach(mv => lines.push(`  - Cặp #${{mv.matchNo}} (${{mv.outMgr}}) -> ${{mv.inMgr}}`));
+  let lines = [];
+  if (DATA.gw_finished) {{
+    const outcome = st.liveW > st.liveL ? '🇻🇳 VIETNAM TEAM GIÀNH CHIẾN THẮNG!' : (st.liveW < st.liveL ? '❌ VIETNAM TEAM THUA CUỘC' : '🤝 HAI ĐỘI HÒA NHAU');
+    lines = [
+      `🏆 KẾT QUẢ CHUNG CUỘC FPL GW${{DATA.gw}}`,
+      `${{outcome}}`,
+      `• Tỷ số chung cuộc: VN ${{st.liveW}} – ${{st.liveL}} Đối thủ (Hòa ${{st.liveD}})`,
+      `• Tổng điểm 11 cặp: VN ${{st.vnTotalPts}} – ${{st.oppTotalPts}} Đối thủ (${{st.vnTotalPts - st.oppTotalPts >= 0 ? '+' : ''}}${{st.vnTotalPts - st.oppTotalPts}})`,
+    ];
+    if (activeVnSubs.length) {{
+      lines.push(`🔄 Thay dự bị VN đã dùng:`);
+      activeVnSubs.forEach(([idx, sid]) => {{
+        const m = DATA.matches[Number(idx)], s = DATA.vn_subs.find(x => x.id === Number(sid));
+        lines.push(`  - Cặp #${{m.no}}: ${{s.mgr}} (${{s.net}}đ) thay ${{m.vn.mgr}} (${{m.vn.net}}đ)`);
+      }});
+    }}
+    if (activeOppSubs.length) {{
+      lines.push(`🟣 Thay dự bị Đối thủ đã dùng:`);
+      activeOppSubs.forEach(([idx, sid]) => {{
+        const m = DATA.matches[Number(idx)], s = DATA.opp_subs.find(x => x.id === Number(sid));
+        lines.push(`  - Cặp #${{m.no}}: ${{s.mgr}} (${{s.net}}đ) thay ${{m.opp.mgr}} (${{m.opp.net}}đ)`);
+      }});
+    }}
+    lines.push(`🔗 Xem chi tiết 11 cặp đấu: ` + window.location.href);
+  }} else {{
+    lines = [
+      `📊 CẬP NHẬT FPL GW${{DATA.gw}} (${{DATA.updated}})`,
+      `• Tỷ số hiện tại: VN ${{st.liveW}} – ${{st.liveL}} Đối thủ (Hòa ${{st.liveD}})`,
+      `• Tỷ số kỳ vọng (xPts): VN ${{st.totalEv.toFixed(2)}} – ${{(11 - st.totalEv).toFixed(2)}} Đối thủ`,
+    ];
+    if (activeVnSubs.length) {{
+      lines.push(isConfirmed ? `✅ THAY DỰ BỊ VN (ĐÃ CHỐT):` : `🔄 Dự bị VN đang thử:`);
+      activeVnSubs.forEach(([idx, sid]) => {{
+        const m = DATA.matches[Number(idx)], s = DATA.vn_subs.find(x => x.id === Number(sid));
+        lines.push(`  - Cặp #${{m.no}} (${{m.vn.mgr}}) -> ${{s.mgr}} (${{s.net}}->${{s.proj_net.toFixed(1)}}đ)`);
+      }});
+    }} else if (currentTopPlans.length) {{
+      const p1 = currentTopPlans[0];
+      lines.push(`💡 Gợi ý thay VN tối ưu #1 (EV -> ${{p1.newTotalEv.toFixed(2)}}, +${{p1.gain.toFixed(2)}}):`);
+      p1.moves.forEach(mv => lines.push(`  - Cặp #${{mv.matchNo}} (${{mv.outMgr}}) -> ${{mv.inMgr}}`));
+    }}
+    if (activeOppSubs.length) {{
+      lines.push(`🟣 ĐỐI THỦ THAY DỰ BỊ (${{activeOppSubs.length}}/${{DATA.max_opp_subs}}):`);
+      activeOppSubs.forEach(([idx, sid]) => {{
+        const m = DATA.matches[Number(idx)], s = DATA.opp_subs.find(x => x.id === Number(sid));
+        lines.push(`  - Cặp #${{m.no}} (${{m.opp.mgr}}) -> ${{s.mgr}} (${{s.net}}->${{s.proj_net.toFixed(1)}}đ)`);
+      }});
+    }}
+    if (st.ambush && st.ambush.bestMoves.length && st.ambush.bestDrop >= 0.15) {{
+      lines.push(`🚨 Cảnh báo đối thủ dùng ${{st.ambush.remOppQuota}} quyền thay còn lại (tối đa -${{st.ambush.bestDrop.toFixed(2)}} EV):`);
+      st.ambush.bestMoves.forEach(([mi, oi]) => {{
+        const m = DATA.matches[mi], osub = DATA.opp_subs[oi];
+        lines.push(`  - Cặp #${{m.no}}: coi chừng ${{osub.mgr}} (${{osub.net}}->${{osub.proj_net.toFixed(1)}}đ)`);
+      }});
+    }}
+    lines.push(`🔗 Xem bảng chi tiết: ` + window.location.href);
   }}
 
-  if (activeOppSubs.length) {{
-    lines.push(`🟣 ĐỐI THỦ THAY DỰ BỊ (${{activeOppSubs.length}}/${{DATA.max_opp_subs}}):`);
-    activeOppSubs.forEach(([idx, sid]) => {{
-      const m = DATA.matches[Number(idx)];
-      const s = DATA.opp_subs.find(x => x.id === Number(sid));
-      lines.push(`  - Cặp #${{m.no}} (${{m.opp.mgr}}) -> ${{s.mgr}} (${{s.net}}->${{s.proj_net.toFixed(1)}}đ)`);
-    }});
-  }}
-
-  if (st.ambush && st.ambush.bestMoves.length && st.ambush.bestDrop >= 0.15) {{
-    lines.push(`🚨 Cảnh báo đối thủ dùng ${{st.ambush.remOppQuota}} quyền thay còn lại (tối đa -${{st.ambush.bestDrop.toFixed(2)}} EV):`);
-    st.ambush.bestMoves.forEach(([mi, oi]) => {{
-      const m = DATA.matches[mi], osub = DATA.opp_subs[oi];
-      lines.push(`  - Cặp #${{m.no}}: coi chừng ${{osub.mgr}} (${{osub.net}}->${{osub.proj_net.toFixed(1)}}đ)`);
-    }});
-  }}
-  lines.push(`🔗 Xem bảng chi tiết: ` + window.location.href);
   navigator.clipboard.writeText(lines.join('\\n')).then(() => {{
     const btn = document.getElementById('copyBtn');
+    const orig = btn.textContent;
     btn.textContent = '✓ Đã copy! Dán vào Zalo/Messenger';
-    setTimeout(() => btn.textContent = '📋 Copy báo cáo gửi nhóm', 2500);
+    setTimeout(() => btn.textContent = orig, 2500);
   }});
 }}
 
 function renderTopPlans(activeOppLineup) {{
+  const sec = document.getElementById('topPlansSection');
+  if (DATA.gw_finished) {{
+    sec.classList.add('hidden');
+    currentTopPlans = [];
+    return;
+  }}
+  sec.classList.remove('hidden');
   currentTopPlans = computeDynamicTopPlans(activeOppLineup);
   const oppUsedCnt = Object.values(oppSubChoices).filter(Boolean).length;
   document.getElementById('topPlansTitle').textContent = oppUsedCnt > 0
@@ -1538,10 +1658,41 @@ function renderTopPlans(activeOppLineup) {{
   }}).join('');
 }}
 
+function renderWaitingBanner() {{
+  const box = document.getElementById('waitingBanner');
+  const uploadUrl = `https://github.com/${{DATA.github_repo}}/upload/${{DATA.github_branch}}/matchups`;
+  if (DATA.waiting_for_current_gw) {{
+    box.innerHTML = `
+      <div class="waiting-banner urgent">
+        <div class="waiting-text">
+          ⏳ <b>VÒNG ${{DATA.fpl_current_gw}} ĐÃ QUA DEADLINE!</b> Hệ thống đang giữ nguyên <b>Kết quả chung cuộc Vòng ${{DATA.gw}}</b> để không bị lệch đội hình.<br>
+          Hãy tải file Excel cặp đấu Vòng ${{DATA.fpl_current_gw}} (tên file có chữ <b>GW${{DATA.fpl_current_gw}}</b>) vào thư mục <code>matchups/</code> để tự động kích hoạt chế độ theo dõi Live &amp; Thay dự bị cho Vòng ${{DATA.fpl_current_gw}}.
+        </div>
+        <a class="btn btn-upload" href="${{uploadUrl}}" target="_blank">📤 Tải file Excel GW${{DATA.fpl_current_gw}} lên GitHub</a>
+      </div>`;
+  }} else if (DATA.gw_finished) {{
+    const dlText = DATA.next_deadline_vn ? ` (Deadline: <b>${{DATA.next_deadline_vn}}</b>)` : '';
+    box.innerHTML = `
+      <div class="waiting-banner">
+        <div class="waiting-text">
+          🏁 <b>Vòng ${{DATA.gw}} đã kết thúc — Không cần thay người nữa.</b> Hệ thống đang chờ danh sách cặp đấu <b>Vòng ${{DATA.next_expected_gw}}</b>${{dlText}}.<br>
+          Sau khi chốt file Excel Vòng ${{DATA.next_expected_gw}}, tải lên thư mục <code>matchups/</code> là trang web sẽ tự động mở lại chế độ Live &amp; Thay dự bị.
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <a class="btn btn-github" href="${{uploadUrl}}" target="_blank">📁 Mở thư mục matchups/</a>
+          <button class="btn btn-reset" onclick="toggleEditFinalSubs()">${{editFinalSubs ? '✕ Xong chỉnh sửa' : '🔧 Chỉnh bổ sung thay người GW'+DATA.gw}}</button>
+        </div>
+      </div>`;
+  }} else {{
+    box.innerHTML = '';
+  }}
+}}
+
 function renderAll() {{
   const usedVnSubs = Object.values(vnSubChoices).filter(Boolean);
   const usedOppSubs = Object.values(oppSubChoices).filter(Boolean);
   const totalUsedBoth = usedVnSubs.length + usedOppSubs.length;
+  const isFinalView = DATA.gw_finished && !editFinalSubs;
 
   const activeVnLineup = DATA.matches.map((m, idx) => {{
     const sid = vnSubChoices[idx];
@@ -1552,50 +1703,119 @@ function renderAll() {{
     return sid ? DATA.opp_subs.find(s => s.id === Number(sid)) : m.opp;
   }});
 
+  renderWaitingBanner();
   renderTopPlans(activeOppLineup);
 
-  const ambush = analyzeOppAmbush(activeVnLineup, activeOppLineup, oppSubChoices);
+  const ambush = isFinalView
+    ? {{ perMatchThreat: [], bestDrop: 0, bestMoves: [], remOppQuota: 0 }}
+    : analyzeOppAmbush(activeVnLineup, activeOppLineup, oppSubChoices);
   const oppTargetSet = new Set(ambush.bestMoves.map(x => x[0]));
 
+  document.getElementById('mainTableTitle').textContent = isFinalView
+    ? `Kết Quả Chung Cuộc 11 Cặp Đấu Chính Thức — GW${{DATA.gw}}`
+    : `Bảng Đối chiếu 11 Cặp Đấu Chính Thức — GW${{DATA.gw}}`;
+  document.getElementById('copyBtn').textContent = isFinalView
+    ? '📋 Copy kết quả chung cuộc'
+    : '📋 Copy báo cáo gửi nhóm';
+
   const confirmBtn = document.getElementById('confirmBtn');
+  const resetBtn = document.getElementById('resetBtn');
   const banner = document.getElementById('confirmBanner');
-  if (isConfirmed && totalUsedBoth > 0) {{
+
+  if (isFinalView) {{
     confirmBtn.style.display = 'none';
-    const vnSum = Object.entries(vnSubChoices).map(([idx, sid]) => {{
-      const m = DATA.matches[Number(idx)], s = DATA.vn_subs.find(x => x.id === Number(sid));
-      return `<b>#${{m.no}}</b> (${{m.vn.mgr}} → <b>${{s.mgr}}</b>)`;
-    }}).join(' • ');
-    const oppSum = Object.entries(oppSubChoices).map(([idx, sid]) => {{
-      const m = DATA.matches[Number(idx)], s = DATA.opp_subs.find(x => x.id === Number(sid));
-      return `<b>#${{m.no}}</b> (${{m.opp.mgr}} → <b>${{s.mgr}}</b>)`;
-    }}).join(' • ');
-    const srcNote = confirmedSource === 'github'
-      ? 'Đã cập nhật việc thay người.'
-      : 'Đã khóa trên máy bạn & gắn vào link URL. Bấm <b>Lưu chốt lên GitHub</b> để cố định cho cả team ở link gốc.';
-    banner.className = 'confirm-banner show';
-    banner.innerHTML = `
-      <div class="confirm-banner-text">
-        <div>✅ <b>ĐANG THEO DÕI KẾT QUẢ TRỰC TIẾP:</b></div>
-        ${{vnSum ? `<div>• <b>VN thay (${{usedVnSubs.length}}/${{DATA.max_vn_subs}}):</b> ${{vnSum}}</div>` : ''}}
-        ${{oppSum ? `<div>• <b>Đối thủ thay (${{usedOppSubs.length}}/${{DATA.max_opp_subs}}):</b> ${{oppSum}}</div>` : ''}}
-        <div style="font-size:11.5px; color:#a7f3d0; margin-top:2px;">${{srcNote}}</div>
-      </div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        ${{confirmedSource !== 'github' ? `<button class="btn btn-github" onclick="saveSubsToGitHub()">☁️ Lưu chốt lên GitHub</button>` : ''}}
-        <button class="btn btn-reset" onclick="unlockSubstitutions()">✏️ Sửa / thêm thay người</button>
-      </div>
-    `;
+    resetBtn.style.display = 'none';
+    if (totalUsedBoth > 0) {{
+      const vnSum = Object.entries(vnSubChoices).map(([idx, sid]) => {{
+        const m = DATA.matches[Number(idx)], s = DATA.vn_subs.find(x => x.id === Number(sid));
+        return `<b>#${{m.no}}</b> (${{m.vn.mgr}} → <b>${{s.mgr}}</b>)`;
+      }}).join(' • ');
+      const oppSum = Object.entries(oppSubChoices).map(([idx, sid]) => {{
+        const m = DATA.matches[Number(idx)], s = DATA.opp_subs.find(x => x.id === Number(sid));
+        return `<b>#${{m.no}}</b> (${{m.opp.mgr}} → <b>${{s.mgr}}</b>)`;
+      }}).join(' • ');
+      banner.className = 'confirm-banner show';
+      banner.innerHTML = `
+        <div class="confirm-banner-text">
+          <div>📋 <b>Thay người đã áp dụng trong GW${{DATA.gw}}:</b>
+            ${{vnSum ? ` VN: ${{vnSum}}` : ''}}
+            ${{oppSum ? ` | Đối thủ: ${{oppSum}}` : ''}}
+          </div>
+        </div>
+        ${{confirmedSource !== 'github' ? `<button class="btn btn-github" onclick="saveSubsToGitHub()">☁️ Lưu lịch sử lên GitHub</button>` : ''}}
+      `;
+    }} else {{
+      banner.className = 'confirm-banner';
+      banner.innerHTML = '';
+    }}
   }} else {{
-    confirmBtn.style.display = 'inline-block';
-    confirmBtn.disabled = totalUsedBoth === 0;
-    confirmBtn.textContent = totalUsedBoth > 0
-      ? `✅ Xác nhận (VN:${{usedVnSubs.length}}, ĐT:${{usedOppSubs.length}})`
-      : '✅ Xác nhận thay dự bị';
-    banner.className = 'confirm-banner';
-    banner.innerHTML = '';
+    resetBtn.style.display = 'inline-block';
+    if (isConfirmed && totalUsedBoth > 0) {{
+      confirmBtn.style.display = 'none';
+      const vnSum = Object.entries(vnSubChoices).map(([idx, sid]) => {{
+        const m = DATA.matches[Number(idx)], s = DATA.vn_subs.find(x => x.id === Number(sid));
+        return `<b>#${{m.no}}</b> (${{m.vn.mgr}} → <b>${{s.mgr}}</b>)`;
+      }}).join(' • ');
+      const oppSum = Object.entries(oppSubChoices).map(([idx, sid]) => {{
+        const m = DATA.matches[Number(idx)], s = DATA.opp_subs.find(x => x.id === Number(sid));
+        return `<b>#${{m.no}}</b> (${{m.opp.mgr}} → <b>${{s.mgr}}</b>)`;
+      }}).join(' • ');
+      const srcNote = confirmedSource === 'github'
+        ? 'Đã đồng bộ chính thức trên GitHub — cả team mở link gốc đều thấy đội hình hai chiều này.'
+        : 'Đã khóa trên máy bạn & gắn vào link URL. Bấm <b>Lưu chốt lên GitHub</b> để cố định cho cả team ở link gốc.';
+      banner.className = 'confirm-banner show';
+      banner.innerHTML = `
+        <div class="confirm-banner-text">
+          <div>✅ <b>ĐANG THEO DÕI KẾT QUẢ THỰC TẾ HAI CHIỀU:</b></div>
+          ${{vnSum ? `<div>• <b>VN thay (${{usedVnSubs.length}}/${{DATA.max_vn_subs}}):</b> ${{vnSum}}</div>` : ''}}
+          ${{oppSum ? `<div>• <b>Đối thủ thay (${{usedOppSubs.length}}/${{DATA.max_opp_subs}}):</b> ${{oppSum}}</div>` : ''}}
+          <div style="font-size:11.5px; color:#a7f3d0; margin-top:2px;">${{srcNote}}</div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          ${{confirmedSource !== 'github' ? `<button class="btn btn-github" onclick="saveSubsToGitHub()">☁️ Lưu chốt lên GitHub</button>` : ''}}
+          <button class="btn btn-reset" onclick="unlockSubstitutions()">✏️ Sửa / thêm thay người</button>
+        </div>
+      `;
+    }} else {{
+      confirmBtn.style.display = 'inline-block';
+      confirmBtn.disabled = totalUsedBoth === 0;
+      confirmBtn.textContent = totalUsedBoth > 0
+        ? `✅ Xác nhận (VN:${{usedVnSubs.length}}, ĐT:${{usedOppSubs.length}})`
+        : '✅ Xác nhận thay dự bị';
+      banner.className = 'confirm-banner';
+      banner.innerHTML = '';
+    }}
   }}
 
-  let liveW = 0, liveD = 0, liveL = 0, totalEv = 0;
+  const thead = document.getElementById('matchHead');
+  if (isFinalView) {{
+    thead.innerHTML = `
+      <tr>
+        <th>#</th>
+        <th>Vietnam Team</th>
+        <th>Điểm VN</th>
+        <th>Chênh</th>
+        <th>Kết quả</th>
+        <th>Điểm Đối thủ</th>
+        <th>Đối thủ</th>
+        <th>Thay người đã dùng</th>
+      </tr>`;
+  }} else {{
+    thead.innerHTML = `
+      <tr>
+        <th>#</th>
+        <th>Vietnam Team</th>
+        <th>Net → Dự kiến</th>
+        <th>Chênh (Dự kiến)</th>
+        <th>Xác suất VN Thắng</th>
+        <th>Đối thủ (Net → Dự kiến)</th>
+        <th>Khác biệt còn lại (+xPts)</th>
+        <th>Cảnh báo Dự bị Đối thủ</th>
+        <th>Thay Dự bị (VN / Đối thủ)</th>
+      </tr>`;
+  }}
+
+  let liveW = 0, liveD = 0, liveL = 0, totalEv = 0, vnTotalPts = 0, oppTotalPts = 0;
   const tbody = document.getElementById('matchBody');
   tbody.innerHTML = '';
 
@@ -1605,11 +1825,47 @@ function renderAll() {{
     const vn = activeVnLineup[idx];
     const opp = activeOppLineup[idx];
     const liveDelta = vn.net - opp.net;
+    vnTotalPts += vn.net;
+    oppTotalPts += opp.net;
     if (liveDelta > 0) liveW++; else if (liveDelta < 0) liveL++; else liveD++;
+
+    const hoverBtnEvents = `onmouseenter="scheduleShowRivals(${{idx}})" onmouseleave="scheduleHideRivals()"`;
+    const oppRowMark = chosenOppId ? 'opp-sub-row' : '';
+
+    if (isFinalView) {{
+      const deltaCls = liveDelta > 0 ? 'win' : (liveDelta < 0 ? 'lose' : 'draw');
+      const resHtml = liveDelta > 0
+        ? '<span class="res-pill res-win">🏆 THẮNG</span>'
+        : (liveDelta < 0 ? '<span class="res-pill res-lose">❌ THUA</span>' : '<span class="res-pill res-draw">🤝 HÒA</span>');
+      const subParts = [];
+      if (chosenVnId) subParts.push(`<div><span class="badge-sub-in" style="margin-left:0;">VN thay</span> <span class="rem">ra ${{m.vn.mgr}} (${{m.vn.net}}đ)</span></div>`);
+      if (chosenOppId) subParts.push(`<div><span class="badge-opp-in" style="margin-left:0;">ĐT thay</span> <span class="rem">ra ${{m.opp.mgr}} (${{m.opp.net}}đ)</span></div>`);
+
+      tbody.innerHTML += `
+        <tr class="match-row ${{chosenVnId ? 'sub-confirmed' : ''}} ${{oppRowMark}}">
+          <td>
+            <b>${{m.no}}</b><br>
+            <button class="btn btn-view" ${{hoverBtnEvents}} onclick="openRivalsModal(${{idx}}, event)">🔍 Soi</button>
+          </td>
+          <td>
+            <b>${{vn.mgr}}</b> <span class="rem">(${{vn.team}})</span>${{vn.chip ? `<span class="chip">${{vn.chip}}</span>` : ''}}${{chosenVnId ? '<span class="badge-sub-in">SUB IN</span>' : ''}}<br>
+            <span class="rem">C: ${{vn.cap}} | Overall: ${{vn.overall || '—'}}</span>
+          </td>
+          <td><b style="font-size:15px; color:#38bdf8;">${{vn.net}}</b>${{vn.hits ? `<span class="hits"> (-${{vn.hits}})</span>` : ''}}</td>
+          <td class="${{deltaCls}}" style="font-size:14.5px;">${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</td>
+          <td>${{resHtml}}</td>
+          <td><b style="font-size:15px;">${{opp.net}}</b>${{opp.hits ? `<span class="hits"> (-${{opp.hits}})</span>` : ''}}</td>
+          <td>
+            <b>${{opp.mgr}}</b> ${{opp.team ? `<span class="rem">(${{opp.team}})</span>` : ''}}${{opp.chip ? `<span class="chip">${{opp.chip}}</span>` : ''}}${{chosenOppId ? '<span class="badge-opp-in">SUB IN</span>' : ''}}<br>
+            <span class="rem">C: ${{opp.cap}} | Overall: ${{opp.overall || '—'}}</span>
+          </td>
+          <td>${{subParts.length ? subParts.join('') : '<span class="rem">—</span>'}}</td>
+        </tr>`;
+      return;
+    }}
 
     const pr = calcMatchProbs(vn, opp);
     totalEv += pr.ev;
-
     const deltaCls = pr.projMargin > 0.5 ? 'win' : (pr.projMargin < -0.5 ? 'lose' : 'draw');
     const pwPct = Math.round(pr.pw * 100);
     const threat = ambush.perMatchThreat[idx];
@@ -1660,9 +1916,7 @@ function renderAll() {{
         </div>`;
     }}
 
-    const hoverBtnEvents = `onmouseenter="scheduleShowRivals(${{idx}})" onmouseleave="scheduleHideRivals()"`;
     const rowHighlight = chosenVnId ? (isConfirmed ? 'sub-confirmed' : 'sub-active') : '';
-    const oppRowMark = chosenOppId ? 'opp-sub-row' : '';
     const vnBadge = chosenVnId
       ? (isConfirmed ? `<span class="badge-sub-in">✓ ĐÃ THAY</span>` : `<span class="badge-sub-draft">THỬ</span>`)
       : '';
@@ -1708,85 +1962,136 @@ function renderAll() {{
       </tr>`;
   }});
 
-  lastRenderState = {{ liveW, liveD, liveL, totalEv, ambush }};
+  lastRenderState = {{ liveW, liveD, liveL, totalEv, vnTotalPts, oppTotalPts, ambush }};
 
   if (rvPinned && rvCurrentIdx !== null) {{
     document.getElementById('rvPopover').innerHTML = buildRivalsCardHtml(rvCurrentIdx, true);
   }}
 
-  const oppWorstCardSub = ambush.remOppQuota > 0
-    ? `ĐThủ còn ${{ambush.remOppQuota}} quyền thay (kéo tối đa -${{ambush.bestDrop.toFixed(2)}} EV)`
-    : `Đối thủ đã dùng hết ${{DATA.max_opp_subs}}/${{DATA.max_opp_subs}} quyền thay`;
-
-  document.getElementById('summary').innerHTML = `
-    <div class="card">
-      <div class="card-title">Tỷ số thực tế hiện tại ${{isConfirmed ? '(Đã chốt thay)' : ''}}</div>
-      <div class="score-big">VN ${{liveW}} – ${{liveL}} ĐThủ</div>
-      <div class="score-sub">Hòa: ${{liveD}} cặp</div>
-    </div>
-    <div class="card">
-      <div class="card-title">Tỷ số Kỳ vọng (xPts)</div>
-      <div class="score-big" style="color:#4ade80">${{totalEv.toFixed(2)}} – ${{(11 - totalEv).toFixed(2)}}</div>
-      <div class="score-sub">Gốc tải trang: ${{DATA.base_ev.toFixed(2)}} (Chênh ${{totalEv - DATA.base_ev >= 0 ? '+' : ''}}${{(totalEv - DATA.base_ev).toFixed(2)}})</div>
-    </div>
-    <div class="card">
-      <div class="card-title">Nếu ĐThủ dùng quyền thay còn lại</div>
-      <div class="score-big" style="color:${{ambush.remOppQuota > 0 ? '#f87171' : '#4ade80'}}">${{(totalEv - ambush.bestDrop).toFixed(2)}} – ${{(11 - totalEv + ambush.bestDrop).toFixed(2)}}</div>
-      <div class="score-sub">${{oppWorstCardSub}}</div>
-    </div>
-    <div class="card">
-      <div class="card-title">Quyền thay người đã dùng</div>
-      <div class="score-big">VN ${{usedVnSubs.length}}/${{DATA.max_vn_subs}} • ĐT ${{usedOppSubs.length}}/${{DATA.max_opp_subs}}</div>
-      <div class="score-sub">${{isConfirmed ? 'Đang khóa theo dõi thực tế' : 'Chọn ở cột cuối → bấm Xác nhận'}}</div>
-    </div>
-  `;
-
-  const alertDiv = document.getElementById('oppAlertBox');
-  if (ambush.remOppQuota > 0 && ambush.bestMoves.length && ambush.bestDrop >= 0.15) {{
-    const lines = ambush.bestMoves.map(([mi, oi]) => {{
-      const m = DATA.matches[mi];
-      const osub = DATA.opp_subs[oi];
-      const vn = activeVnLineup[mi];
-      const oppNow = activeOppLineup[mi];
-      const b = calcMatchProbs(vn, oppNow);
-      const a = calcMatchProbs(vn, osub);
-      return `<li><b>Cặp #${{m.no}}</b> (${{vn.mgr}} vs ${{oppNow.mgr}}): Đối thủ có thể tung <b>${{osub.mgr}}</b> (${{osub.net}}→${{osub.proj_net.toFixed(1)}}đ) vào đánh úp, làm cửa thắng VN tụt từ <b>${{Math.round(b.pw*100)}}% → ${{Math.round(a.pw*100)}}%</b> (mất <b>-${{(b.ev - a.ev).toFixed(2)}} EV</b>).</li>`;
-    }}).join('');
-    alertDiv.innerHTML = `
-      <div class="alert-box">
-        <div class="alert-title">🚨 Cảnh báo Đối thủ Phản công (Còn ${{ambush.remOppQuota}} quyền thay — Kịch bản nguy hiểm nhất)</div>
-        <ul style="margin:0; padding-left:18px; font-size:13px;">${{lines}}</ul>
-      </div>`;
+  if (isFinalView) {{
+    const outcomeText = liveW > liveL ? '🇻🇳 VIETNAM THẮNG!' : (liveW < liveL ? '❌ VIETNAM THUA' : '🤝 HÒA NHAU');
+    const outcomeColor = liveW > liveL ? '#4ade80' : (liveW < liveL ? '#f87171' : '#facc15');
+    const ptsDiff = vnTotalPts - oppTotalPts;
+    document.getElementById('summary').innerHTML = `
+      <div class="card">
+        <div class="card-title">Tỷ số Chung cuộc GW${{DATA.gw}}</div>
+        <div class="score-big" style="color:${{outcomeColor}}">VN ${{liveW}} – ${{liveL}} ĐThủ</div>
+        <div class="score-sub"><b>${{outcomeText}}</b> (Hòa ${{liveD}})</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Tổng điểm 11 cặp (Tie-breaker)</div>
+        <div class="score-big">${{vnTotalPts}} – ${{oppTotalPts}}</div>
+        <div class="score-sub">Chênh lệch tổng điểm: <b class="${{ptsDiff >= 0 ? 'win' : 'lose'}}">${{ptsDiff >= 0 ? '+' : ''}}${{ptsDiff}}</b></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Thay dự bị đã dùng</div>
+        <div class="score-big">VN ${{usedVnSubs.length}}/${{DATA.max_vn_subs}} • ĐT ${{usedOppSubs.length}}/${{DATA.max_opp_subs}}</div>
+        <div class="score-sub">Đã đóng quyền thay người GW${{DATA.gw}}</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Trạng thái vòng tiếp theo</div>
+        <div class="score-big" style="color:#a5b4fc; font-size:19px;">Chờ Excel GW${{DATA.next_expected_gw}}</div>
+        <div class="score-sub">${{DATA.waiting_for_current_gw ? 'GW'+DATA.fpl_current_gw+' đã mở màn!' : (DATA.next_deadline_vn || 'Sẵn sàng sau deadline')}}</div>
+      </div>
+    `;
+    document.getElementById('oppAlertBox').innerHTML = '';
   }} else {{
-    alertDiv.innerHTML = '';
+    const oppWorstCardSub = ambush.remOppQuota > 0
+      ? `ĐThủ còn ${{ambush.remOppQuota}} quyền thay (kéo tối đa -${{ambush.bestDrop.toFixed(2)}} EV)`
+      : `Đối thủ đã dùng hết ${{DATA.max_opp_subs}}/${{DATA.max_opp_subs}} quyền thay`;
+
+    document.getElementById('summary').innerHTML = `
+      <div class="card">
+        <div class="card-title">Tỷ số thực tế hiện tại ${{isConfirmed ? '(Đã chốt thay)' : ''}}</div>
+        <div class="score-big">VN ${{liveW}} – ${{liveL}} ĐThủ</div>
+        <div class="score-sub">Hòa: ${{liveD}} cặp</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Tỷ số Kỳ vọng (xPts)</div>
+        <div class="score-big" style="color:#4ade80">${{totalEv.toFixed(2)}} – ${{(11 - totalEv).toFixed(2)}}</div>
+        <div class="score-sub">Gốc tải trang: ${{DATA.base_ev.toFixed(2)}} (Chênh ${{totalEv - DATA.base_ev >= 0 ? '+' : ''}}${{(totalEv - DATA.base_ev).toFixed(2)}})</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Nếu ĐThủ dùng quyền thay còn lại</div>
+        <div class="score-big" style="color:${{ambush.remOppQuota > 0 ? '#f87171' : '#4ade80'}}">${{(totalEv - ambush.bestDrop).toFixed(2)}} – ${{(11 - totalEv + ambush.bestDrop).toFixed(2)}}</div>
+        <div class="score-sub">${{oppWorstCardSub}}</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Quyền thay người đã dùng</div>
+        <div class="score-big">VN ${{usedVnSubs.length}}/${{DATA.max_vn_subs}} • ĐT ${{usedOppSubs.length}}/${{DATA.max_opp_subs}}</div>
+        <div class="score-sub">${{isConfirmed ? 'Đang khóa theo dõi thực tế' : 'Chọn ở cột cuối → bấm Xác nhận'}}</div>
+      </div>
+    `;
+
+    const alertDiv = document.getElementById('oppAlertBox');
+    if (ambush.remOppQuota > 0 && ambush.bestMoves.length && ambush.bestDrop >= 0.15) {{
+      const lines = ambush.bestMoves.map(([mi, oi]) => {{
+        const m = DATA.matches[mi];
+        const osub = DATA.opp_subs[oi];
+        const vn = activeVnLineup[mi];
+        const oppNow = activeOppLineup[mi];
+        const b = calcMatchProbs(vn, oppNow);
+        const a = calcMatchProbs(vn, osub);
+        return `<li><b>Cặp #${{m.no}}</b> (${{vn.mgr}} vs ${{oppNow.mgr}}): Đối thủ có thể tung <b>${{osub.mgr}}</b> (${{osub.net}}→${{osub.proj_net.toFixed(1)}}đ) vào đánh úp, làm cửa thắng VN tụt từ <b>${{Math.round(b.pw*100)}}% → ${{Math.round(a.pw*100)}}%</b> (mất <b>-${{(b.ev - a.ev).toFixed(2)}} EV</b>).</li>`;
+      }}).join('');
+      alertDiv.innerHTML = `
+        <div class="alert-box">
+          <div class="alert-title">🚨 Cảnh báo Đối thủ Phản công (Còn ${{ambush.remOppQuota}} quyền thay — Kịch bản nguy hiểm nhất)</div>
+          <ul style="margin:0; padding-left:18px; font-size:13px;">${{lines}}</ul>
+        </div>`;
+    }} else {{
+      alertDiv.innerHTML = '';
+    }}
   }}
 
-  renderSubs(DATA.vn_subs, 'vnSubBody', vnSubChoices, false);
-  renderSubs(DATA.opp_subs, 'oppSubBody', oppSubChoices, true);
+  renderSubs(DATA.vn_subs, 'vnSubHead', 'vnSubBody', vnSubChoices, false, isFinalView);
+  renderSubs(DATA.opp_subs, 'oppSubHead', 'oppSubBody', oppSubChoices, true, isFinalView);
 }}
 
-function renderSubs(list, elemId, choicesMap, isOpp) {{
+function renderSubs(list, headId, bodyId, choicesMap, isOpp, isFinalView) {{
   const usedMap = {{}};
   Object.entries(choicesMap).forEach(([idx, sid]) => {{
     usedMap[String(sid)] = DATA.matches[Number(idx)].no;
   }});
-  const sorted = [...list].sort((a, b) => b.proj_net - a.proj_net);
-  document.getElementById(elemId).innerHTML = sorted.map(s => {{
-    const mNo = usedMap[String(s.id)];
-    let tag = '';
-    if (mNo) {{
-      if (isOpp) tag = isConfirmed ? `<span class="badge-opp-in">✓ Đã vào Cặp #${{mNo}}</span>` : `<span class="badge-opp-draft">Thử Cặp #${{mNo}}</span>`;
-      else tag = isConfirmed ? `<span class="badge-sub-in">✓ Đã vào Cặp #${{mNo}}</span>` : `<span class="badge-sub-draft">Thử Cặp #${{mNo}}</span>`;
-    }}
-    return `
-    <tr>
-      <td><b>${{s.mgr}}</b> <span class="rem">(${{s.team || s.id}})</span>${{s.chip ? `<span class="chip">${{s.chip}}</span>` : ''}}${{tag}}</td>
-      <td><b>${{s.net}}</b>${{s.hits ? `<span class="hits">(-${{s.hits}})</span>` : ''}}</td>
-      <td>+${{s.rem_xpts_total.toFixed(1)}} <span class="rem">(${{s.remaining.length}})</span></td>
-      <td><b style="color:#38bdf8">${{s.proj_net.toFixed(1)}}</b></td>
-      <td class="rem">${{fmtRem(s.remaining)}}</td>
-    </tr>`;
-  }}).join('');
+
+  const headEl = document.getElementById(headId);
+  const bodyEl = document.getElementById(bodyId);
+  if (isFinalView) {{
+    headEl.innerHTML = '<tr><th>HLV / Đội</th><th>Điểm chung cuộc</th><th>Captain</th><th>Trạng thái</th></tr>';
+    const sorted = [...list].sort((a, b) => b.net - a.net);
+    bodyEl.innerHTML = sorted.map(s => {{
+      const mNo = usedMap[String(s.id)];
+      const tag = mNo
+        ? (isOpp ? `<span class="badge-opp-in" style="margin-left:0;">✓ Đã vào Cặp #${{mNo}}</span>` : `<span class="badge-sub-in" style="margin-left:0;">✓ Đã vào Cặp #${{mNo}}</span>`)
+        : '<span class="rem">Dự bị không dùng</span>';
+      return `
+      <tr>
+        <td><b>${{s.mgr}}</b> <span class="rem">(${{s.team || s.id}})</span>${{s.chip ? `<span class="chip">${{s.chip}}</span>` : ''}}</td>
+        <td><b style="color:#38bdf8">${{s.net}}</b>${{s.hits ? `<span class="hits"> (-${{s.hits}})</span>` : ''}}</td>
+        <td class="rem">${{s.cap || '—'}}</td>
+        <td>${{tag}}</td>
+      </tr>`;
+    }}).join('');
+  }} else {{
+    headEl.innerHTML = '<tr><th>HLV / Đội</th><th>Net</th><th>+xPts còn lại</th><th>Dự kiến</th><th>Danh sách còn lại</th></tr>';
+    const sorted = [...list].sort((a, b) => b.proj_net - a.proj_net);
+    bodyEl.innerHTML = sorted.map(s => {{
+      const mNo = usedMap[String(s.id)];
+      let tag = '';
+      if (mNo) {{
+        if (isOpp) tag = isConfirmed ? `<span class="badge-opp-in">✓ Đã vào Cặp #${{mNo}}</span>` : `<span class="badge-opp-draft">Thử Cặp #${{mNo}}</span>`;
+        else tag = isConfirmed ? `<span class="badge-sub-in">✓ Đã vào Cặp #${{mNo}}</span>` : `<span class="badge-sub-draft">Thử Cặp #${{mNo}}</span>`;
+      }}
+      return `
+      <tr>
+        <td><b>${{s.mgr}}</b> <span class="rem">(${{s.team || s.id}})</span>${{s.chip ? `<span class="chip">${{s.chip}}</span>` : ''}}${{tag}}</td>
+        <td><b>${{s.net}}</b>${{s.hits ? `<span class="hits">(-${{s.hits}})</span>` : ''}}</td>
+        <td>+${{s.rem_xpts_total.toFixed(1)}} <span class="rem">(${{s.remaining.length}})</span></td>
+        <td><b style="color:#38bdf8">${{s.proj_net.toFixed(1)}}</b></td>
+        <td class="rem">${{fmtRem(s.remaining)}}</td>
+      </tr>`;
+    }}).join('');
+  }}
 }}
 
 initSubstitutions();
@@ -1811,13 +2116,19 @@ def main():
         elif not a.startswith("--"):
             file_args.append(a)
 
-    gw, players, live, prov_bonus, team_status, xpts_map, xpts_source = get_fpl_context(gw_override, force_refresh_solio=force_solio)
-    excel_path = find_excel_file(gw=gw, explicit_path=file_args[0] if file_args else None)
+    gw_meta, excel_path, players, live, prov_bonus, team_status, xpts_map, xpts_source = get_fpl_context(
+        gw_override=gw_override,
+        explicit_excel=file_args[0] if file_args else None,
+        force_refresh_solio=force_solio,
+    )
+    gw = gw_meta["gw"]
     matches, vn_subs, opp_subs = read_excel(excel_path)
     server_vn_subs, server_opp_subs, has_server_subs_file, subs_path = load_confirmed_subs(gw)
 
     all_teams = [m["vn"] for m in matches] + [m["opp"] for m in matches] + vn_subs + opp_subs
-    print(f"File: {excel_path.name} | GW{gw} | {len(all_teams)} đội | Nguồn xPts: {xpts_source} | Chốt thay: {subs_path or 'Chưa'}")
+    mode_str = "CHUNG CUỘC" if gw_meta["gw_finished"] else "LIVE"
+    wait_str = f" | Đang chờ Excel GW{gw_meta['fpl_current_gw']}" if gw_meta["waiting_for_current_gw"] else ""
+    print(f"File: {excel_path.name} | GW{gw} ({mode_str}{wait_str}) | {len(all_teams)} đội | Nguồn xPts: {xpts_source} | Chốt thay: {subs_path or 'Chưa'}")
 
     with ThreadPoolExecutor(max_workers=12) as ex:
         results = list(ex.map(lambda t: analyze_team(t, gw, players, live, prov_bonus, team_status, xpts_map), all_teams))
@@ -1828,8 +2139,8 @@ def main():
     opp_subs_data = [by_id[s["id"]] for s in opp_subs]
 
     base_ev = calc_base_ev(matches_data, vn_subs_data, opp_subs_data, server_vn_subs, server_opp_subs)
-    out_path = build_html(gw, excel_path.name, xpts_source, matches_data, vn_subs_data, opp_subs_data, base_ev, server_vn_subs, server_opp_subs, has_server_subs_file)
-    print(f"Xong! Tỷ số kỳ vọng: {base_ev:.2f} | Đã xuất: {out_path}")
+    out_path = build_html(gw_meta, excel_path.name, xpts_source, matches_data, vn_subs_data, opp_subs_data, base_ev, server_vn_subs, server_opp_subs, has_server_subs_file)
+    print(f"Xong! Tỷ số kỳ vọng/thực tế: {base_ev:.2f} | Đã xuất: {out_path}")
     if not no_browser:
         webbrowser.open(out_path.as_uri())
 

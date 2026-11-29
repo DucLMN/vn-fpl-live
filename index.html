@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FPL GW12 - Vietnam Team Live & Sub Optimizer</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: Segoe UI, Arial, sans-serif; background: #0f172a; color: #e2e8f0; margin: 16px; }
+  h1 { margin: 0 0 6px 0; font-size: 21px; }
+  h2 { margin: 18px 0 10px 0; font-size: 16px; color: #f8fafc; }
+  .subtitle { font-size: 12.5px; color: #94a3b8; margin-bottom: 14px; line-height: 1.5; }
+  .summary { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+  .card { background: #1e293b; padding: 12px 16px; border-radius: 10px; border: 1px solid #334155; min-width: 185px; flex: 1; }
+  .card-title { font-size: 12px; color: #94a3b8; margin-bottom: 4px; }
+  .score-big { font-size: 22px; font-weight: 700; color: #38bdf8; }
+  .score-sub { font-size: 12px; color: #cbd5e1; margin-top: 2px; }
+  .alert-box { background: #3b1219; border: 1px solid #ef4444; border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; }
+  .alert-title { font-weight: 700; color: #fca5a5; margin-bottom: 6px; font-size: 14px; }
+  .plan-box { background: #172554; border: 1px solid #3b82f6; border-radius: 10px; padding: 12px 16px; margin-bottom: 18px; }
+  .table-wrap { width: 100%; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; background: #1e293b; border-radius: 10px; overflow: hidden; margin-bottom: 18px; font-size: 13px; }
+  th, td { padding: 8px 9px; border-bottom: 1px solid #334155; text-align: left; vertical-align: top; }
+  th { background: #334155; color: #f8fafc; font-weight: 600; white-space: nowrap; }
+  .win { color: #4ade80; font-weight: 700; }
+  .lose { color: #f87171; font-weight: 700; }
+  .draw { color: #facc15; font-weight: 700; }
+  .chip { display: inline-block; background: #7c3aed; color: #fff; font-size: 10.5px; padding: 1px 5px; border-radius: 4px; margin-left: 4px; }
+  .badge-warn { display: inline-block; background: #991b1b; color: #fecaca; font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-top: 4px; border: 1px solid #ef4444; }
+  .badge-mid { display: inline-block; background: #78350f; color: #fde68a; font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-top: 4px; border: 1px solid #f59e0b; }
+  .badge-safe { display: inline-block; background: #14532d; color: #bbf7d0; font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-top: 4px; }
+  .hits { color: #fb923c; font-size: 11.5px; }
+  .rem { font-size: 11.5px; color: #cbd5e1; }
+  .diff-vn { color: #86efac; font-size: 11.5px; }
+  .diff-opp { color: #fca5a5; font-size: 11.5px; }
+  .bar-wrap { width: 92px; height: 8px; background: #7f1d1d; border-radius: 4px; overflow: hidden; margin-top: 4px; }
+  .bar-fill { height: 100%; background: #22c55e; }
+  select { background: #0f172a; color: #f8fafc; border: 1px solid #475569; padding: 4px 6px; border-radius: 6px; font-size: 12px; max-width: 195px; }
+  .btn { background: #2563eb; color: #fff; border: none; padding: 6px 11px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; }
+  .btn:hover { background: #1d4ed8; }
+  .btn-active { background: #16a34a; }
+  .btn-copy { background: #0d9488; }
+  .btn-copy:hover { background: #0f766e; }
+  .btn-reset { background: #475569; }
+  .btn-reset:hover { background: #334155; }
+  .sub-active { background: #172554 !important; }
+  .opp-target { box-shadow: inset 4px 0 0 #ef4444; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+  <h1>FPL GW12 — Đối chiếu xPts, Xác suất Thắng & Tối ưu Thay Dự bị</h1>
+  <div class="subtitle">
+    Cập nhật lúc: <b>12:50 29/11/2026 (GMT+7)</b> | File: <b>VN Team - ént3ka - GW12.xlsx</b> | Nguồn xPts: <b>FPL Nội bộ (Fallback)</b><br>
+    Điểm Net đã trừ Hits, gồm Bonus tạm tính (BPS) & Auto-sub cơ bản. Dấu <b>*</b> = đang thi đấu (In Play).
+  </div>
+
+  <div class="summary" id="summary"></div>
+  <div id="oppAlertBox"></div>
+
+  <div class="plan-box">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
+      <div style="font-weight:700; color:#93c5fd; font-size:14.5px;">Top 5 Phương án Thay Dự bị Tối ưu (VN thay tối đa 2 đội)</div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-copy" id="copyBtn" onclick="copyReport()">📋 Copy báo cáo gửi nhóm</button>
+        <button class="btn btn-reset" onclick="resetSubs()">Khôi phục đội hình gốc</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table style="margin-bottom:0;">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Phương án đề xuất (Cặp → Dự bị vào)</th>
+            <th>EV mới (Tăng thêm)</th>
+            <th>Nếu ĐThủ phản công (Worst-case)</th>
+            <th>Thao tác</th>
+          </tr>
+        </thead>
+        <tbody id="topPlansBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <h2>Bảng Đối chiếu 11 Cặp Đấu Chính Thức</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Vietnam Team</th>
+          <th>Net → Dự kiến</th>
+          <th>Chênh (Dự kiến)</th>
+          <th>Xác suất VN Thắng</th>
+          <th>Đối thủ (Net → Dự kiến)</th>
+          <th>Khác biệt còn lại (+xPts)</th>
+          <th>Cảnh báo Dự bị Đối thủ</th>
+          <th>Thay Dự bị VN</th>
+        </tr>
+      </thead>
+      <tbody id="matchBody"></tbody>
+    </table>
+  </div>
+
+  <div class="grid2">
+    <div class="table-wrap">
+      <h2>Dự bị Vietnam Team (Xếp theo Điểm Dự kiến)</h2>
+      <table>
+        <thead><tr><th>HLV / Đội</th><th>Net</th><th>+xPts còn lại</th><th>Dự kiến</th><th>Danh sách còn lại</th></tr></thead>
+        <tbody id="vnSubBody"></tbody>
+      </table>
+    </div>
+    <div class="table-wrap">
+      <h2>Dự bị Đối thủ (Nguồn nguy cơ đánh úp)</h2>
+      <table>
+        <thead><tr><th>HLV / Đội</th><th>Net</th><th>+xPts còn lại</th><th>Dự kiến</th><th>Danh sách còn lại</th></tr></thead>
+        <tbody id="oppSubBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+<script>
+const DATA = {"gw": 12, "updated": "12:50 29/11/2026 (GMT+7)", "excel_name": "VN Team - ént3ka - GW12.xlsx", "xpts_source": "FPL Nội bộ (Fallback)", "max_vn_subs": 2, "max_opp_subs": 2, "matches": [{"no": 1, "vn": {"mgr": "Hà Sơn Tùng", "team": "Similac", "id": 50893, "net": 12, "gross": 12, "hits": 0, "chip": "", "cap": "Isak", "remaining": [{"id": 496, "name": "Kinsky", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 504, "name": "Vuskovic", "mult": 1, "status": "to_play", "xp": 5.03}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 512, "name": "Kudus", "mult": 1, "status": "to_play", "xp": 2.76}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 379, "name": "Isak", "mult": 2, "status": "to_play", "xp": 2.54}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 31.17, "proj_net": 43.17}, "opp": {"mgr": "Putra Martvianda", "team": "", "id": 1256, "net": 14, "gross": 14, "hits": 0, "chip": "", "cap": "Wirtz", "remaining": [{"id": 109, "name": "Verbruggen", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 366, "name": "Wirtz", "mult": 2, "status": "to_play", "xp": 4.08}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 79, "name": "Evanilson", "mult": 1, "status": "to_play", "xp": 3.2}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 31.87, "proj_net": 45.87}}, {"no": 2, "vn": {"mgr": "Thế Tài Võ", "team": "TVT FC", "id": 436871, "net": 18, "gross": 18, "hits": 0, "chip": "", "cap": "N.Jackson", "remaining": [{"id": 109, "name": "Verbruggen", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 4, "name": "Gabriel", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 25.18, "proj_net": 43.18}, "opp": {"mgr": "Rahman Johari", "team": "", "id": 1658299, "net": 17, "gross": 17, "hits": 0, "chip": "", "cap": "Van Hecke", "remaining": [{"id": 572, "name": "Tzolakis", "mult": 1, "status": "to_play", "xp": 4.94}, {"id": 112, "name": "Van Hecke", "mult": 2, "status": "to_play", "xp": 5.54}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 453, "name": "Barnes", "mult": 1, "status": "to_play", "xp": 2.76}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}, {"id": 79, "name": "Evanilson", "mult": 1, "status": "to_play", "xp": 3.2}], "rem_xpts_total": 34.8, "proj_net": 51.8}}, {"no": 3, "vn": {"mgr": "Dương Thành Nam", "team": "HondaCivic", "id": 742520, "net": 17, "gross": 17, "hits": 0, "chip": "", "cap": "B.Fernandes", "remaining": [{"id": 109, "name": "Verbruggen", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 4, "name": "Gabriel", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 15, "name": "Ødegaard", "mult": 1, "status": "to_play", "xp": 3.36}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 79, "name": "Evanilson", "mult": 1, "status": "to_play", "xp": 3.2}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 31.89, "proj_net": 48.89}, "opp": {"mgr": "Ahmad Dzikri", "team": "", "id": 60043, "net": 16, "gross": 20, "hits": 4, "chip": "", "cap": "Muharemović", "remaining": [{"id": 572, "name": "Tzolakis", "mult": 1, "status": "to_play", "xp": 4.94}, {"id": 566, "name": "Silva", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 8, "name": "Calafiori", "mult": 1, "status": "to_play", "xp": 4.64}, {"id": 366, "name": "Wirtz", "mult": 1, "status": "to_play", "xp": 4.08}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}], "rem_xpts_total": 35.29, "proj_net": 51.29}}, {"no": 4, "vn": {"mgr": "Trần Đức Sự", "team": "K1NG HAALAND", "id": 385, "net": 0, "gross": 4, "hits": 4, "chip": "", "cap": "Wirtz", "remaining": [{"id": 109, "name": "Verbruggen", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 60, "name": "Hill", "mult": 1, "status": "to_play", "xp": 5.48}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 366, "name": "Wirtz", "mult": 2, "status": "to_play", "xp": 4.08}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 379, "name": "Isak", "mult": 1, "status": "to_play", "xp": 2.54}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 39.66, "proj_net": 39.66}, "opp": {"mgr": "Bara Stefani", "team": "", "id": 14277, "net": 29, "gross": 29, "hits": 0, "chip": "", "cap": "Calvert-Lewin", "remaining": [{"id": 109, "name": "Verbruggen", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 8, "name": "Calafiori", "mult": 1, "status": "to_play", "xp": 4.64}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 19.46, "proj_net": 48.46}}, {"no": 5, "vn": {"mgr": "Nguyễn Quốc Việt", "team": "ASA Flowers", "id": 2651155, "net": 12, "gross": 12, "hits": 0, "chip": "", "cap": "De Cuyper", "remaining": [{"id": 109, "name": "Verbruggen", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 8, "name": "Calafiori", "mult": 1, "status": "to_play", "xp": 4.64}, {"id": 115, "name": "De Cuyper", "mult": 2, "status": "to_play", "xp": 4.88}, {"id": 566, "name": "Silva", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 31, "name": "Konsa", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 366, "name": "Wirtz", "mult": 1, "status": "to_play", "xp": 4.08}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}], "rem_xpts_total": 39.93, "proj_net": 51.93}, "opp": {"mgr": "Arief Pranata", "team": "", "id": 94203, "net": 4, "gross": 12, "hits": 8, "chip": "", "cap": "Isak", "remaining": [{"id": 109, "name": "Verbruggen", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 366, "name": "Wirtz", "mult": 1, "status": "to_play", "xp": 4.08}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 379, "name": "Isak", "mult": 2, "status": "to_play", "xp": 2.54}, {"id": 79, "name": "Evanilson", "mult": 1, "status": "to_play", "xp": 3.2}], "rem_xpts_total": 33.99, "proj_net": 37.99}}, {"no": 6, "vn": {"mgr": "Dat Tran", "team": "MonMi Utd", "id": 19774, "net": 27, "gross": 27, "hits": 0, "chip": "", "cap": "Calvert-Lewin", "remaining": [{"id": 496, "name": "Kinsky", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 504, "name": "Vuskovic", "mult": 1, "status": "to_play", "xp": 5.03}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 25.24, "proj_net": 52.24}, "opp": {"mgr": "Farhan Muhadzdzib", "team": "", "id": 50620, "net": 7, "gross": 7, "hits": 0, "chip": "", "cap": "N.Jackson", "remaining": [{"id": 1, "name": "Raya", "mult": 1, "status": "to_play", "xp": 3.42}, {"id": 8, "name": "Calafiori", "mult": 1, "status": "to_play", "xp": 4.64}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 204, "name": "Mitchell", "mult": 1, "status": "to_play", "xp": 4.04}, {"id": 512, "name": "Kudus", "mult": 1, "status": "to_play", "xp": 2.76}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 79, "name": "Evanilson", "mult": 1, "status": "to_play", "xp": 3.2}], "rem_xpts_total": 29.03, "proj_net": 36.03}}, {"no": 7, "vn": {"mgr": "Nguyễn Đoàn Duy", "team": "Arteta Ricehand", "id": 71671, "net": 39, "gross": 47, "hits": 8, "chip": "", "cap": "B.Fernandes", "remaining": [{"id": 8, "name": "Calafiori", "mult": 1, "status": "to_play", "xp": 4.64}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 31, "name": "Konsa", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}], "rem_xpts_total": 23.3, "proj_net": 62.3}, "opp": {"mgr": "Ahmad Rifai", "team": "", "id": 10071, "net": 19, "gross": 19, "hits": 0, "chip": "", "cap": "Isak", "remaining": [{"id": 57, "name": "Petrović", "mult": 1, "status": "to_play", "xp": 4.73}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 579, "name": "Araujo", "mult": 1, "status": "to_play", "xp": 4.94}, {"id": 366, "name": "Wirtz", "mult": 1, "status": "to_play", "xp": 4.08}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 379, "name": "Isak", "mult": 2, "status": "to_play", "xp": 2.54}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 28.53, "proj_net": 47.53}}, {"no": 8, "vn": {"mgr": "Nguyễn Lê Minh Thịnh", "team": "leminsol", "id": 43589, "net": 19, "gross": 19, "hits": 0, "chip": "", "cap": "Calvert-Lewin", "remaining": [{"id": 57, "name": "Petrović", "mult": 1, "status": "to_play", "xp": 4.73}, {"id": 504, "name": "Vuskovic", "mult": 1, "status": "to_play", "xp": 5.03}, {"id": 8, "name": "Calafiori", "mult": 1, "status": "to_play", "xp": 4.64}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 379, "name": "Isak", "mult": 1, "status": "to_play", "xp": 2.54}], "rem_xpts_total": 28.57, "proj_net": 47.57}, "opp": {"mgr": "Yogi Sentana", "team": "", "id": 1669499, "net": 9, "gross": 9, "hits": 0, "chip": "", "cap": "De Cuyper", "remaining": [{"id": 109, "name": "Verbruggen", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 115, "name": "De Cuyper", "mult": 2, "status": "to_play", "xp": 4.88}, {"id": 362, "name": "Jacquet", "mult": 1, "status": "to_play", "xp": 4.58}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 399, "name": "Cherki", "mult": 1, "status": "to_play", "xp": 2.76}, {"id": 379, "name": "Isak", "mult": 1, "status": "to_play", "xp": 2.54}, {"id": 79, "name": "Evanilson", "mult": 1, "status": "to_play", "xp": 3.2}], "rem_xpts_total": 34.05, "proj_net": 43.05}}, {"no": 9, "vn": {"mgr": "Vu Duc Minh", "team": "[Ⓜ️inz]Duo.Cold", "id": 19723, "net": 16, "gross": 20, "hits": 4, "chip": "", "cap": "Palmer", "remaining": [{"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 8, "name": "Calafiori", "mult": 1, "status": "to_play", "xp": 4.64}, {"id": 566, "name": "Silva", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 31, "name": "Konsa", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 366, "name": "Wirtz", "mult": 1, "status": "to_play", "xp": 4.08}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 79, "name": "Evanilson", "mult": 1, "status": "to_play", "xp": 3.2}], "rem_xpts_total": 30.82, "proj_net": 46.82}, "opp": {"mgr": "M. Ruliyanto", "team": "", "id": 852525, "net": 15, "gross": 15, "hits": 0, "chip": "", "cap": "N.Jackson", "remaining": [{"id": 572, "name": "Tzolakis", "mult": 1, "status": "to_play", "xp": 4.94}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}, {"id": 379, "name": "Isak", "mult": 1, "status": "to_play", "xp": 2.54}], "rem_xpts_total": 25.84, "proj_net": 40.84}}, {"no": 10, "vn": {"mgr": "Phạm Tiến Dương", "team": "24FC", "id": 108178, "net": 18, "gross": 18, "hits": 0, "chip": "", "cap": "Calvert-Lewin", "remaining": [{"id": 496, "name": "Kinsky", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 8, "name": "Calafiori", "mult": 1, "status": "to_play", "xp": 4.64}, {"id": 504, "name": "Vuskovic", "mult": 1, "status": "to_play", "xp": 5.03}, {"id": 453, "name": "Barnes", "mult": 1, "status": "to_play", "xp": 2.76}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 30.07, "proj_net": 48.07}, "opp": {"mgr": "Mors Warongan", "team": "", "id": 26735, "net": 20, "gross": 20, "hits": 0, "chip": "", "cap": "N.Jackson", "remaining": [{"id": 496, "name": "Kinsky", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 566, "name": "Silva", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}], "rem_xpts_total": 26.45, "proj_net": 46.45}}, {"no": 11, "vn": {"mgr": "Duy Tường", "team": "Boom Xhaka Laca", "id": 1895, "net": 13, "gross": 13, "hits": 0, "chip": "", "cap": "Groß", "remaining": [{"id": 496, "name": "Kinsky", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 504, "name": "Vuskovic", "mult": 1, "status": "to_play", "xp": 5.03}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 124, "name": "Groß", "mult": 2, "status": "to_play", "xp": 3.12}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 31.33, "proj_net": 44.33}, "opp": {"mgr": "Zul Fikran Arbie", "team": "", "id": 192179, "net": 2, "gross": 6, "hits": 4, "chip": "", "cap": "De Cuyper", "remaining": [{"id": 572, "name": "Tzolakis", "mult": 1, "status": "to_play", "xp": 4.94}, {"id": 8, "name": "Calafiori", "mult": 1, "status": "to_play", "xp": 4.64}, {"id": 4, "name": "Gabriel", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 115, "name": "De Cuyper", "mult": 2, "status": "to_play", "xp": 4.88}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 366, "name": "Wirtz", "mult": 1, "status": "to_play", "xp": 4.08}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 379, "name": "Isak", "mult": 1, "status": "to_play", "xp": 2.54}], "rem_xpts_total": 42.41, "proj_net": 44.41}}], "vn_subs": [{"mgr": "Đình Anh", "team": "๖ۣۜTào.๖ۣۜLao", "id": 626504, "net": 19, "gross": 23, "hits": 4, "chip": "", "cap": "De Cuyper", "remaining": [{"id": 1, "name": "Raya", "mult": 1, "status": "to_play", "xp": 3.42}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 115, "name": "De Cuyper", "mult": 2, "status": "to_play", "xp": 4.88}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 79, "name": "Evanilson", "mult": 1, "status": "to_play", "xp": 3.2}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 26.74, "proj_net": 45.74}, {"mgr": "Huy Dương", "team": "Quá mệt mỏi", "id": 55799, "net": 19, "gross": 19, "hits": 0, "chip": "", "cap": "Calvert-Lewin", "remaining": [{"id": 250, "name": "Leno", "mult": 1, "status": "to_play", "xp": 4.22}, {"id": 504, "name": "Vuskovic", "mult": 1, "status": "to_play", "xp": 5.03}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 566, "name": "Silva", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 366, "name": "Wirtz", "mult": 1, "status": "to_play", "xp": 4.08}, {"id": 15, "name": "Ødegaard", "mult": 1, "status": "to_play", "xp": 3.36}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 29.2, "proj_net": 48.2}, {"mgr": "Huỳnh Anh Vũ", "team": "Alex_Huynh", "id": 7432, "net": 26, "gross": 26, "hits": 0, "chip": "", "cap": "Calvert-Lewin", "remaining": [{"id": 497, "name": "Dubravka", "mult": 1, "status": "to_play", "xp": 0.0}, {"id": 8, "name": "Calafiori", "mult": 1, "status": "to_play", "xp": 4.64}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 18.12, "proj_net": 44.12}, {"mgr": "Phạm Tiến Long", "team": "Kaiser Permounkante", "id": 13945, "net": 21, "gross": 21, "hits": 0, "chip": "", "cap": "Calvert-Lewin", "remaining": [{"id": 1, "name": "Raya", "mult": 1, "status": "to_play", "xp": 3.42}, {"id": 566, "name": "Silva", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 504, "name": "Vuskovic", "mult": 1, "status": "to_play", "xp": 5.03}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 23.42, "proj_net": 44.42}, {"mgr": "Ngô Thành Trung", "team": "Erik Ten Hot", "id": 702292, "net": 22, "gross": 22, "hits": 0, "chip": "", "cap": "B.Fernandes", "remaining": [{"id": 1, "name": "Raya", "mult": 1, "status": "to_play", "xp": 3.42}, {"id": 504, "name": "Vuskovic", "mult": 1, "status": "to_play", "xp": 5.03}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 15, "name": "Ødegaard", "mult": 1, "status": "to_play", "xp": 3.36}], "rem_xpts_total": 22.23, "proj_net": 44.23}, {"mgr": "Duong Lam", "team": "Hanoi FC", "id": 271646, "net": 19, "gross": 19, "hits": 0, "chip": "", "cap": "Calvert-Lewin", "remaining": [{"id": 250, "name": "Leno", "mult": 1, "status": "to_play", "xp": 4.22}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 60, "name": "Hill", "mult": 1, "status": "to_play", "xp": 5.48}, {"id": 566, "name": "Silva", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}, {"id": 249, "name": "Barry", "mult": 1, "status": "to_play", "xp": 3.44}], "rem_xpts_total": 28.11, "proj_net": 47.11}, {"mgr": "Jin Việt Anh", "team": "Thaocute", "id": 69736, "net": 6, "gross": 6, "hits": 0, "chip": "", "cap": "N.Jackson", "remaining": [{"id": 496, "name": "Kinsky", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 566, "name": "Silva", "mult": 1, "status": "to_play", "xp": 5.12}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 286, "name": "Belloumi", "mult": 1, "status": "to_play", "xp": 2.82}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 366, "name": "Wirtz", "mult": 1, "status": "to_play", "xp": 4.08}, {"id": 379, "name": "Isak", "mult": 1, "status": "to_play", "xp": 2.54}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 34.77, "proj_net": 40.77}, {"mgr": "Nguyễn Huy Đạt", "team": "Se7en2", "id": 27352, "net": 6, "gross": 6, "hits": 0, "chip": "", "cap": "N.Jackson", "remaining": [{"id": 496, "name": "Kinsky", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 112, "name": "Van Hecke", "mult": 1, "status": "to_play", "xp": 5.54}, {"id": 504, "name": "Vuskovic", "mult": 1, "status": "to_play", "xp": 5.03}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 127, "name": "Gomez", "mult": 1, "status": "to_play", "xp": 3.06}, {"id": 15, "name": "Ødegaard", "mult": 1, "status": "to_play", "xp": 3.36}, {"id": 399, "name": "Cherki", "mult": 1, "status": "to_play", "xp": 2.76}, {"id": 79, "name": "Evanilson", "mult": 1, "status": "to_play", "xp": 3.2}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 34.5, "proj_net": 40.5}], "opp_subs": [{"mgr": "Maulana Adithia", "team": "", "id": 4408886, "net": 11, "gross": 11, "hits": 0, "chip": "", "cap": "Haaland", "remaining": [{"id": 496, "name": "Kinsky", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 356, "name": "Virgil", "mult": 1, "status": "to_play", "xp": 4.52}, {"id": 8, "name": "Calafiori", "mult": 1, "status": "to_play", "xp": 4.64}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 79, "name": "Evanilson", "mult": 1, "status": "to_play", "xp": 3.2}, {"id": 411, "name": "Haaland", "mult": 2, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 31.85, "proj_net": 42.85}, {"mgr": "Willibrordus Bintang", "team": "", "id": 362417, "net": 20, "gross": 20, "hits": 0, "chip": "", "cap": "N.Jackson", "remaining": [{"id": 650, "name": "Affengruber", "mult": 1, "status": "to_play", "xp": 4.34}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 453, "name": "Barnes", "mult": 1, "status": "to_play", "xp": 2.76}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}, {"id": 379, "name": "Isak", "mult": 1, "status": "to_play", "xp": 2.54}], "rem_xpts_total": 19.34, "proj_net": 39.34}, {"mgr": "Febry Andhika", "team": "", "id": 238586, "net": 13, "gross": 13, "hits": 0, "chip": "", "cap": "N.Jackson", "remaining": [{"id": 496, "name": "Kinsky", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 4, "name": "Gabriel", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 8, "name": "Calafiori", "mult": 1, "status": "to_play", "xp": 4.64}, {"id": 398, "name": "Foden", "mult": 1, "status": "to_play", "xp": 2.22}, {"id": 411, "name": "Haaland", "mult": 1, "status": "to_play", "xp": 1.85}, {"id": 79, "name": "Evanilson", "mult": 1, "status": "to_play", "xp": 3.2}], "rem_xpts_total": 26.43, "proj_net": 39.43}, {"mgr": "Daryl Novhiandy", "team": "", "id": 107780, "net": 3, "gross": 3, "hits": 0, "chip": "", "cap": "Haaland", "remaining": [{"id": 1, "name": "Raya", "mult": 1, "status": "to_play", "xp": 3.42}, {"id": 4, "name": "Gabriel", "mult": 1, "status": "to_play", "xp": 4.82}, {"id": 115, "name": "De Cuyper", "mult": 1, "status": "to_play", "xp": 4.88}, {"id": 504, "name": "Vuskovic", "mult": 1, "status": "to_play", "xp": 5.03}, {"id": 124, "name": "Groß", "mult": 1, "status": "to_play", "xp": 3.12}, {"id": 68, "name": "Tavernier", "mult": 1, "status": "to_play", "xp": 2.97}, {"id": 399, "name": "Cherki", "mult": 1, "status": "to_play", "xp": 2.76}, {"id": 79, "name": "Evanilson", "mult": 1, "status": "to_play", "xp": 3.2}, {"id": 411, "name": "Haaland", "mult": 2, "status": "to_play", "xp": 1.85}], "rem_xpts_total": 33.9, "proj_net": 36.9}], "base_ev": 6.37, "top_plans": [{"gain": 0.47, "newTotalEv": 6.84, "afterOppCounterEv": 6.7, "oppMaxDrop": 0.14, "moves": [{"matchIdx": 1, "matchNo": 2, "outMgr": "Thế Tài Võ", "inSubId": 271646, "inMgr": "Duong Lam", "evBefore": 0.18, "evAfter": 0.35}, {"matchIdx": 3, "matchNo": 4, "outMgr": "Trần Đức Sự", "inSubId": 55799, "inMgr": "Huy Dương", "evBefore": 0.2, "evAfter": 0.49}]}, {"gain": 0.45, "newTotalEv": 6.82, "afterOppCounterEv": 6.68, "oppMaxDrop": 0.14, "moves": [{"matchIdx": 1, "matchNo": 2, "outMgr": "Thế Tài Võ", "inSubId": 55799, "inMgr": "Huy Dương", "evBefore": 0.18, "evAfter": 0.38}, {"matchIdx": 3, "matchNo": 4, "outMgr": "Trần Đức Sự", "inSubId": 271646, "inMgr": "Duong Lam", "evBefore": 0.2, "evAfter": 0.45}]}, {"gain": 0.42, "newTotalEv": 6.79, "afterOppCounterEv": 6.64, "oppMaxDrop": 0.14, "moves": [{"matchIdx": 0, "matchNo": 1, "outMgr": "Hà Sơn Tùng", "inSubId": 55799, "inMgr": "Huy Dương", "evBefore": 0.42, "evAfter": 0.59}, {"matchIdx": 3, "matchNo": 4, "outMgr": "Trần Đức Sự", "inSubId": 271646, "inMgr": "Duong Lam", "evBefore": 0.2, "evAfter": 0.45}]}, {"gain": 0.42, "newTotalEv": 6.79, "afterOppCounterEv": 6.64, "oppMaxDrop": 0.14, "moves": [{"matchIdx": 0, "matchNo": 1, "outMgr": "Hà Sơn Tùng", "inSubId": 271646, "inMgr": "Duong Lam", "evBefore": 0.42, "evAfter": 0.54}, {"matchIdx": 3, "matchNo": 4, "outMgr": "Trần Đức Sự", "inSubId": 55799, "inMgr": "Huy Dương", "evBefore": 0.2, "evAfter": 0.49}]}, {"gain": 0.39, "newTotalEv": 6.75, "afterOppCounterEv": 6.61, "oppMaxDrop": 0.14, "moves": [{"matchIdx": 1, "matchNo": 2, "outMgr": "Thế Tài Võ", "inSubId": 55799, "inMgr": "Huy Dương", "evBefore": 0.18, "evAfter": 0.38}, {"matchIdx": 3, "matchNo": 4, "outMgr": "Trần Đức Sự", "inSubId": 626504, "inMgr": "Đình Anh", "evBefore": 0.2, "evAfter": 0.38}]}]};
+let subChoices = {};
+let activePlanIdx = null;
+let lastRenderState = {};
+
+function erf(x) {
+  const sign = x >= 0 ? 1 : -1;
+  x = Math.abs(x);
+  const a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741, a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
+  const t = 1.0 / (1.0 + p * x);
+  const y = 1.0 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.exp(-x * x);
+  return sign * y;
+}
+
+function calcMatchProbs(teamA, teamB) {
+  const mapA = {}, mapB = {}, xpById = {}, names = {}, statusById = {};
+  teamA.remaining.forEach(p => { mapA[p.id] = (mapA[p.id] || 0) + p.mult; xpById[p.id] = p.xp; names[p.id] = p.name; statusById[p.id] = p.status; });
+  teamB.remaining.forEach(p => { mapB[p.id] = (mapB[p.id] || 0) + p.mult; xpById[p.id] = p.xp; names[p.id] = p.name; statusById[p.id] = p.status; });
+
+  const allIds = new Set([...Object.keys(mapA), ...Object.keys(mapB)]);
+  let expDiff = 0, varRem = 0;
+  const diffA = [], diffB = [];
+
+  allIds.forEach(id => {
+    const netMult = (mapA[id] || 0) - (mapB[id] || 0);
+    if (netMult === 0) return;
+    const xp = xpById[id] ?? 2.5;
+    const star = statusById[id] === 'in_play' ? '*' : '';
+    expDiff += netMult * xp;
+    const sdP = Math.max(1.8, 1.7 * Math.sqrt(Math.max(xp, 0.3)));
+    varRem += Math.pow(netMult * sdP, 2);
+    if (netMult > 0) diffA.push(`${names[id]}${netMult > 1 ? '(x'+netMult+')' : ''}${star} [${(netMult*xp).toFixed(1)}]`);
+    if (netMult < 0) diffB.push(`${names[id]}${netMult < -1 ? '(x'+(-netMult)+')' : ''}${star} [${(-netMult*xp).toFixed(1)}]`);
+  });
+
+  const projMargin = (teamA.net - teamB.net) + expDiff;
+  let pw, pd, pl;
+  if (varRem === 0) {
+    pw = projMargin > 0 ? 1 : 0;
+    pd = projMargin === 0 ? 1 : 0;
+    pl = projMargin < 0 ? 1 : 0;
+  } else {
+    const sd = Math.sqrt(varRem);
+    const cdf = x => 0.5 * (1 + erf((x - projMargin) / (sd * Math.SQRT2)));
+    pw = 1 - cdf(0.5);
+    pd = cdf(0.5) - cdf(-0.5);
+    pl = cdf(-0.5);
+  }
+  return { projMargin, pw, pd, pl, ev: pw + 0.5 * pd, diffA, diffB };
+}
+
+function analyzeOppAmbush(activeVnLineup) {
+  const nM = DATA.matches.length;
+  const nO = DATA.opp_subs.length;
+  const perMatchThreat = [];
+  const dropMat = Array.from({ length: nM }, () => Array(nO).fill(0));
+
+  for (let i = 0; i < nM; i++) {
+    const vn = activeVnLineup[i];
+    const opp = DATA.matches[i].opp;
+    const base = calcMatchProbs(vn, opp);
+    let worst = { drop: 0, sub: null, newPw: base.pw, newEv: base.ev };
+    for (let j = 0; j < nO; j++) {
+      const osub = DATA.opp_subs[j];
+      const after = calcMatchProbs(vn, osub);
+      const drop = Math.max(0, base.ev - after.ev);
+      dropMat[i][j] = drop;
+      if (drop > worst.drop) {
+        worst = { drop, sub: osub, newPw: after.pw, newEv: after.ev, newMargin: after.projMargin };
+      }
+    }
+    perMatchThreat.push(worst);
+  }
+
+  let bestDrop = 0, bestMoves = [];
+  if (nO > 0) {
+    for (let i = 0; i < nM; i++) {
+      for (let j = 0; j < nO; j++) {
+        if (dropMat[i][j] > bestDrop) { bestDrop = dropMat[i][j]; bestMoves = [[i, j]]; }
+      }
+    }
+    if (DATA.max_opp_subs >= 2 && nO >= 2) {
+      for (let i1 = 0; i1 < nM; i1++) {
+        for (let i2 = i1 + 1; i2 < nM; i2++) {
+          for (let j1 = 0; j1 < nO; j1++) {
+            for (let j2 = 0; j2 < nO; j2++) {
+              if (j1 === j2) continue;
+              const d = dropMat[i1][j1] + dropMat[i2][j2];
+              if (d > bestDrop) { bestDrop = d; bestMoves = [[i1, j1], [i2, j2]]; }
+            }
+          }
+        }
+      }
+    }
+  }
+  return { perMatchThreat, bestDrop, bestMoves };
+}
+
+function fmtRem(rem) {
+  return rem.map(p => `${p.name}${p.mult > 1 ? '(C'+(p.mult===3?'3':'')+')' : ''}${p.status==='in_play' ? '*' : ''} [${(p.xp*p.mult).toFixed(1)}]`).join(', ') || 'Hết';
+}
+
+function applyPlan(planIdx) {
+  const plan = DATA.top_plans[planIdx];
+  subChoices = {};
+  plan.moves.forEach(mv => { subChoices[mv.matchIdx] = String(mv.inSubId); });
+  activePlanIdx = planIdx;
+  renderTopPlans();
+  render();
+}
+
+function resetSubs() {
+  subChoices = {};
+  activePlanIdx = null;
+  renderTopPlans();
+  render();
+}
+
+function onSub(idx, val) {
+  if (val) subChoices[idx] = val; else delete subChoices[idx];
+  activePlanIdx = null;
+  renderTopPlans();
+  render();
+}
+
+function copyReport() {
+  const st = lastRenderState;
+  const lines = [
+    `📊 CẬP NHẬT FPL GW${DATA.gw} (${DATA.updated})`,
+    `• Tỷ số hiện tại: VN ${st.liveW} – ${st.liveL} Đối thủ (Hòa ${st.liveD})`,
+    `• Tỷ số kỳ vọng (xPts): VN ${st.totalEv.toFixed(2)} – ${(11 - st.totalEv).toFixed(2)} Đối thủ (Gốc: ${DATA.base_ev.toFixed(2)})`,
+  ];
+  const activeSubs = Object.entries(subChoices);
+  if (activeSubs.length) {
+    lines.push(`🔄 Phương án thay dự bị đang chọn:`);
+    activeSubs.forEach(([idx, sid]) => {
+      const m = DATA.matches[Number(idx)];
+      const s = DATA.vn_subs.find(x => x.id === Number(sid));
+      lines.push(`  - Cặp #${m.no} (${m.vn.mgr}) -> thay ${s.mgr} (${s.net}->${s.proj_net.toFixed(1)}đ)`);
+    });
+  } else if (DATA.top_plans.length) {
+    const p1 = DATA.top_plans[0];
+    lines.push(`💡 Gợi ý thay tối ưu #1 (EV -> ${p1.newTotalEv.toFixed(2)}, +${p1.gain.toFixed(2)}):`);
+    p1.moves.forEach(mv => lines.push(`  - Cặp #${mv.matchNo} (${mv.outMgr}) -> ${mv.inMgr}`));
+  }
+  if (st.ambush && st.ambush.bestMoves.length && st.ambush.bestDrop >= 0.15) {
+    lines.push(`🚨 Cảnh báo đối thủ đánh úp (tối đa -${st.ambush.bestDrop.toFixed(2)} EV):`);
+    st.ambush.bestMoves.forEach(([mi, oi]) => {
+      const m = DATA.matches[mi], osub = DATA.opp_subs[oi];
+      lines.push(`  - Cặp #${m.no}: coi chừng ${osub.mgr} (${osub.net}->${osub.proj_net.toFixed(1)}đ)`);
+    });
+  }
+  lines.push(`🔗 Xem bảng chi tiết & bấm thử: ` + window.location.href);
+  navigator.clipboard.writeText(lines.join('\n')).then(() => {
+    const btn = document.getElementById('copyBtn');
+    btn.textContent = '✓ Đã copy! Dán vào Zalo/Messenger';
+    setTimeout(() => btn.textContent = '📋 Copy báo cáo gửi nhóm', 2500);
+  });
+}
+
+function renderTopPlans() {
+  const tbody = document.getElementById('topPlansBody');
+  if (!DATA.top_plans.length) {
+    tbody.innerHTML = '<tr><td colspan="5">Đội hình chính hiện tại đã tối ưu nhất.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = DATA.top_plans.map((p, idx) => {
+    const desc = p.moves.map(mv =>
+      `<div>• Cặp <b>#${mv.matchNo}</b> (${mv.outMgr}) → <b>${mv.inMgr}</b> <span class="rem">(EV: ${mv.evBefore.toFixed(2)} → ${mv.evAfter.toFixed(2)})</span></div>`
+    ).join('');
+    const isApplied = activePlanIdx === idx;
+    return `
+      <tr class="${isApplied ? 'sub-active' : ''}">
+        <td><b>#${idx + 1}</b></td>
+        <td>${desc}</td>
+        <td><b class="win">${p.newTotalEv.toFixed(2)}</b> <span class="win">(+${p.gain.toFixed(2)})</span></td>
+        <td><b>${p.afterOppCounterEv.toFixed(2)}</b> <span class="rem">(ĐThủ tối đa kéo -${p.oppMaxDrop.toFixed(2)})</span></td>
+        <td><button class="btn ${isApplied ? 'btn-active' : ''}" onclick="applyPlan(${idx})">${isApplied ? '✓ Đang áp dụng' : 'Áp dụng (1-click)'}</button></td>
+      </tr>`;
+  }).join('');
+}
+
+function render() {
+  const usedSubs = Object.values(subChoices).filter(Boolean);
+  const activeVnLineup = DATA.matches.map((m, idx) => {
+    const sid = subChoices[idx];
+    return sid ? DATA.vn_subs.find(s => s.id === Number(sid)) : m.vn;
+  });
+
+  const ambush = analyzeOppAmbush(activeVnLineup);
+  const oppTargetSet = new Set(ambush.bestMoves.map(x => x[0]));
+
+  let liveW = 0, liveD = 0, liveL = 0, totalEv = 0;
+  const tbody = document.getElementById('matchBody');
+  tbody.innerHTML = '';
+
+  DATA.matches.forEach((m, idx) => {
+    const chosenSubId = subChoices[idx];
+    const vn = activeVnLineup[idx];
+    const opp = m.opp;
+    const liveDelta = vn.net - opp.net;
+    if (liveDelta > 0) liveW++; else if (liveDelta < 0) liveL++; else liveD++;
+
+    const pr = calcMatchProbs(vn, opp);
+    totalEv += pr.ev;
+
+    const deltaCls = pr.projMargin > 0.5 ? 'win' : (pr.projMargin < -0.5 ? 'lose' : 'draw');
+    const pwPct = Math.round(pr.pw * 100);
+    const threat = ambush.perMatchThreat[idx];
+    const isTopOppTarget = oppTargetSet.has(idx);
+
+    let threatHtml = '<span class="badge-safe">An toàn trước dự bị</span>';
+    if (threat.sub && threat.drop >= 0.25) {
+      threatHtml = `<span class="badge-warn">${isTopOppTarget ? '🎯 MỤC TIÊU #1: ' : '⚠️ Nguy cơ cao: '}${threat.sub.mgr}</span>
+        <div class="rem">Kéo VN: <b>${pwPct}% → ${Math.round(threat.newPw*100)}%</b> (-${threat.drop.toFixed(2)} EV)</div>`;
+    } else if (threat.sub && threat.drop >= 0.10) {
+      threatHtml = `<span class="badge-mid">⚡ Cảnh giác: ${threat.sub.mgr}</span>
+        <div class="rem">Kéo VN: ${pwPct}% → ${Math.round(threat.newPw*100)}% (-${threat.drop.toFixed(2)} EV)</div>`;
+    }
+
+    const opts = ['<option value="">-- Giữ đá chính --</option>'].concat(
+      [...DATA.vn_subs].sort((a, b) => b.proj_net - a.proj_net).map(s => {
+        const takenElsewhere = usedSubs.includes(String(s.id)) && String(chosenSubId) !== String(s.id);
+        const disabled = (takenElsewhere || (!chosenSubId && usedSubs.length >= DATA.max_vn_subs)) ? 'disabled' : '';
+        const selected = String(chosenSubId) === String(s.id) ? 'selected' : '';
+        return `<option value="${s.id}" ${selected} ${disabled}>${s.mgr} (${s.net}→${s.proj_net.toFixed(1)}đ)</option>`;
+      })
+    ).join('');
+
+    tbody.innerHTML += `
+      <tr class="${chosenSubId ? 'sub-active' : ''} ${isTopOppTarget && threat.drop >= 0.15 ? 'opp-target' : ''}">
+        <td><b>${m.no}</b></td>
+        <td>
+          <b>${vn.mgr}</b> <span class="rem">(${vn.team})</span>${vn.chip ? `<span class="chip">${vn.chip}</span>` : ''}<br>
+          <span class="rem">C: ${vn.cap} | Còn: <b>${vn.remaining.length}</b> (+${vn.rem_xpts_total.toFixed(1)} xPts)</span>
+        </td>
+        <td>
+          <b>${vn.net}</b>${vn.hits ? `<span class="hits">(-${vn.hits})</span>` : ''} → <b style="color:#38bdf8">${vn.proj_net.toFixed(1)}</b>
+        </td>
+        <td class="${deltaCls}">
+          <div>Hiện tại: ${liveDelta > 0 ? '+'+liveDelta : liveDelta}</div>
+          <div>Dự kiến: ${pr.projMargin > 0 ? '+' : ''}${pr.projMargin.toFixed(1)}</div>
+        </td>
+        <td>
+          <b class="${pwPct >= 60 ? 'win' : (pwPct <= 40 ? 'lose' : 'draw')}">${pwPct}%</b>
+          <span class="rem">(EV: ${pr.ev.toFixed(2)})</span>
+          <div class="bar-wrap"><div class="bar-fill" style="width:${pwPct}%"></div></div>
+        </td>
+        <td>
+          <b>${opp.mgr}</b>${opp.chip ? `<span class="chip">${opp.chip}</span>` : ''}<br>
+          <b>${opp.net}</b>${opp.hits ? `<span class="hits">(-${opp.hits})</span>` : ''} → <b>${opp.proj_net.toFixed(1)}</b>
+          <span class="rem">(Còn ${opp.remaining.length})</span>
+        </td>
+        <td>
+          <div class="diff-vn">VN: ${pr.diffA.join(', ') || '—'}</div>
+          <div class="diff-opp">ĐThủ: ${pr.diffB.join(', ') || '—'}</div>
+        </td>
+        <td>${threatHtml}</td>
+        <td><select onchange="onSub(${idx}, this.value)">${opts}</select></td>
+      </tr>`;
+  });
+
+  lastRenderState = { liveW, liveD, liveL, totalEv, ambush };
+
+  document.getElementById('summary').innerHTML = `
+    <div class="card">
+      <div class="card-title">Tỷ số thực tế hiện tại</div>
+      <div class="score-big">VN ${liveW} – ${liveL} ĐThủ</div>
+      <div class="score-sub">Hòa: ${liveD} cặp</div>
+    </div>
+    <div class="card">
+      <div class="card-title">Tỷ số Kỳ vọng (xPts)</div>
+      <div class="score-big" style="color:#4ade80">${totalEv.toFixed(2)} – ${(11 - totalEv).toFixed(2)}</div>
+      <div class="score-sub">Gốc chưa thay: ${DATA.base_ev.toFixed(2)} (Chênh ${totalEv - DATA.base_ev >= 0 ? '+' : ''}${(totalEv - DATA.base_ev).toFixed(2)})</div>
+    </div>
+    <div class="card">
+      <div class="card-title">Nếu ĐThủ tung 2 Dự bị tối ưu</div>
+      <div class="score-big" style="color:#f87171">${(totalEv - ambush.bestDrop).toFixed(2)} – ${(11 - totalEv + ambush.bestDrop).toFixed(2)}</div>
+      <div class="score-sub">Mức đe dọa tối đa: -${ambush.bestDrop.toFixed(2)} EV</div>
+    </div>
+    <div class="card">
+      <div class="card-title">Quyền thay người VN</div>
+      <div class="score-big">${usedSubs.length} / ${DATA.max_vn_subs}</div>
+      <div class="score-sub">Chọn tay hoặc bấm Top 5 bên dưới</div>
+    </div>
+  `;
+
+  const alertDiv = document.getElementById('oppAlertBox');
+  if (ambush.bestMoves.length && ambush.bestDrop >= 0.15) {
+    const lines = ambush.bestMoves.map(([mi, oi]) => {
+      const m = DATA.matches[mi];
+      const osub = DATA.opp_subs[oi];
+      const vn = activeVnLineup[mi];
+      const b = calcMatchProbs(vn, m.opp);
+      const a = calcMatchProbs(vn, osub);
+      return `<li><b>Cặp #${m.no}</b> (${vn.mgr} vs ${m.opp.mgr}): Đối thủ có thể tung <b>${osub.mgr}</b> (${osub.net}→${osub.proj_net.toFixed(1)}đ) vào đánh úp, làm cửa thắng VN tụt từ <b>${Math.round(b.pw*100)}% → ${Math.round(a.pw*100)}%</b> (mất <b>-${(b.ev - a.ev).toFixed(2)} EV</b>).</li>`;
+    }).join('');
+    alertDiv.innerHTML = `
+      <div class="alert-box">
+        <div class="alert-title">🚨 Cảnh báo Đối thủ Phản công (Kịch bản nguy hiểm nhất với đội hình VN đang chọn)</div>
+        <ul style="margin:0; padding-left:18px; font-size:13px;">${lines}</ul>
+      </div>`;
+  } else {
+    alertDiv.innerHTML = '';
+  }
+}
+
+function renderSubs(list, elemId) {
+  const sorted = [...list].sort((a, b) => b.proj_net - a.proj_net);
+  document.getElementById(elemId).innerHTML = sorted.map(s => `
+    <tr>
+      <td><b>${s.mgr}</b> <span class="rem">(${s.team || s.id})</span>${s.chip ? `<span class="chip">${s.chip}</span>` : ''}</td>
+      <td><b>${s.net}</b>${s.hits ? `<span class="hits">(-${s.hits})</span>` : ''}</td>
+      <td>+${s.rem_xpts_total.toFixed(1)} <span class="rem">(${s.remaining.length})</span></td>
+      <td><b style="color:#38bdf8">${s.proj_net.toFixed(1)}</b></td>
+      <td class="rem">${fmtRem(s.remaining)}</td>
+    </tr>
+  `).join('');
+}
+
+renderTopPlans();
+render();
+renderSubs(DATA.vn_subs, 'vnSubBody');
+renderSubs(DATA.opp_subs, 'oppSubBody');
+</script>
+</body>
+</html>

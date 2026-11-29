@@ -433,6 +433,27 @@ def get_fpl_context(gw_override=None, explicit_excel=None, force_refresh_solio=F
         except Exception:
             next_deadline_vn = ""
 
+    # Tạo danh sách khung giờ đang thi đấu [bắt đầu, +3 tiếng] cho các trận chưa kết thúc chính thức
+    raw_windows = []
+    for fx in fixtures:
+        if fx.get("finished"):
+            continue
+        ko = fx.get("kickoff_time")
+        if not ko:
+            continue
+        try:
+            dt_ko = datetime.fromisoformat(ko.replace("Z", "+00:00"))
+            raw_windows.append([int(dt_ko.timestamp() * 1000), int((dt_ko + timedelta(hours=3)).timestamp() * 1000)])
+        except Exception:
+            pass
+    raw_windows.sort()
+    live_windows = []
+    for s_ms, e_ms in raw_windows:
+        if live_windows and s_ms <= live_windows[-1][1]:
+            live_windows[-1][1] = max(live_windows[-1][1], e_ms)
+        else:
+            live_windows.append([s_ms, e_ms])
+
     gw_meta = {
         "gw": gw,
         "fpl_current_gw": fpl_current_gw,
@@ -441,6 +462,7 @@ def get_fpl_context(gw_override=None, explicit_excel=None, force_refresh_solio=F
         "waiting_for_current_gw": waiting_for_current_gw,
         "next_expected_gw": next_expected_gw,
         "next_deadline_vn": next_deadline_vn,
+        "live_windows": live_windows,
     }
     return gw_meta, excel_path, players, live, prov_bonus, team_status, xpts_map, xpts_source
 
@@ -639,8 +661,11 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
     gw = gw_meta["gw"]
     vn_tz = timezone(timedelta(hours=7))
     updated_str = datetime.now(vn_tz).strftime("%H:%M %d/%m/%Y (GMT+7)")
+    build_id = str(int(datetime.now(timezone.utc).timestamp()))
     payload = json.dumps({
         "gw": gw,
+        "build_id": build_id,
+        "live_windows": gw_meta.get("live_windows", []),
         "fpl_current_gw": gw_meta["fpl_current_gw"],
         "gw_finished": gw_meta["gw_finished"],
         "gw_official": gw_meta["gw_official"],
@@ -683,6 +708,7 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="fpl-build" content="{build_id}">
 <title>{page_title}</title>
 <style>
   * {{ box-sizing: border-box; }}
@@ -862,12 +888,19 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
   .rv-p-pts {{ font-size: 14px; font-weight: 800; color: #4f46e5; white-space: nowrap; text-align: right; }}
   .rv-p-pts.rival {{ color: #9333ea; }}
   .rv-p-xp {{ font-size: 10.5px; color: #64748b; font-weight: 600; }}
+  .live-toast {{
+    display: none; position: fixed; right: 18px; bottom: 18px; z-index: 9990;
+    background: #0f766e; color: #f0fdfa; border: 1px solid #2dd4bf;
+    padding: 10px 14px; border-radius: 10px; box-shadow: 0 12px 30px rgba(0,0,0,0.4);
+    font-size: 13px; font-weight: 600; cursor: pointer;
+  }}
+  .live-toast.show {{ display: block; }}
 </style>
 </head>
 <body>
   <h1><span>FPL GW{gw} — Vietnam Team Matchup</span> {h1_badge}</h1>
   <div class="subtitle">
-    Cập nhật lúc: <b>{updated_str}</b> | File: <b>{excel_name}</b> | Nguồn xPts: <b>{xpts_source}</b>
+    Cập nhật lúc: <b>{updated_str}</b> | File: <b>{excel_name}</b> | Nguồn xPts: <b>{xpts_source}</b><span id="autoRefreshStatus"></span>
   </div>
 
   <div class="summary" id="summary"></div>
@@ -936,6 +969,7 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
 
   <div id="rvBackdrop" class="rv-backdrop" onclick="closeRivalsModal()"></div>
   <div id="rvPopover" class="rv-popover" onmouseenter="cancelHideRivals()" onmouseleave="scheduleHideRivals()"></div>
+  <div id="liveToast" class="live-toast" onclick="window.location.reload()">🔄 Đã có điểm live mới — Bấm để tải lại</div>
 
 <script>
 const DATA = {payload};
@@ -2094,8 +2128,62 @@ function renderSubs(list, headId, bodyId, choicesMap, isOpp, isFinalView) {{
   }}
 }}
 
+function isWithinMatchWindow() {{
+  if (DATA.gw_finished) return false;
+  const now = Date.now();
+  const windows = DATA.live_windows || [];
+  return windows.some(([startMs, endMs]) => now >= startMs && now <= endMs);
+}}
+
+function updateAutoRefreshBadge() {{
+  const el = document.getElementById('autoRefreshStatus');
+  if (!el) return;
+  if (DATA.gw_finished || window.location.protocol === 'file:') {{
+    el.innerHTML = '';
+    return;
+  }}
+  if (isWithinMatchWindow()) {{
+    el.innerHTML = ' | <span style="color:#4ade80;">● Tự cập nhật: Đang bật (trong giờ thi đấu)</span>';
+  }} else {{
+    el.innerHTML = ' | <span style="color:#94a3b8;">○ Tự cập nhật: Tạm nghỉ (ngoài giờ bóng lăn)</span>';
+  }}
+}}
+
+async function checkForNewBuild() {{
+  updateAutoRefreshBadge();
+  if (DATA.gw_finished || window.location.protocol === 'file:') return;
+  if (document.visibilityState !== 'visible') return;
+  if (!isWithinMatchWindow()) return;
+
+  try {{
+    const res = await fetch(`${{window.location.pathname}}?_chk=${{Date.now()}}`, {{ cache: 'no-store' }});
+    if (!res.ok) return;
+    const htmlText = await res.text();
+    const m = htmlText.match(/<meta\\s+name="fpl-build"\\s+content="([^"]+)"/i);
+    if (!m || !m[1] || m[1] === DATA.build_id) return;
+
+    const draftCount = Object.values(vnSubChoices).filter(Boolean).length + Object.values(oppSubChoices).filter(Boolean).length;
+    const isEditingDraft = !isConfirmed && draftCount > 0;
+    if (!isEditingDraft && !rvPinned) {{
+      window.location.reload();
+    }} else {{
+      document.getElementById('liveToast').classList.add('show');
+    }}
+  }} catch (e) {{}}
+}}
+
+function startSmartAutoRefresh() {{
+  updateAutoRefreshBadge();
+  if (DATA.gw_finished || window.location.protocol === 'file:') return;
+  setInterval(checkForNewBuild, 3 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => {{
+    if (document.visibilityState === 'visible') checkForNewBuild();
+  }});
+}}
+
 initSubstitutions();
 renderAll();
+startSmartAutoRefresh();
 </script>
 </body>
 </html>"""

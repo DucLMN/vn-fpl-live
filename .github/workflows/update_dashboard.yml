@@ -6,7 +6,7 @@ on:
       - "matchups/**"
       - "fpl_match_tracker.py"
   schedule:
-    - cron: "*/30 11-22 * * 6,0"  # Tự cập nhật mỗi 30 phút (18:00-05:00 giờ VN, Thứ 7 & CN)
+    - cron: "*/15 11-22 * * 6,0"  # Tự cập nhật mỗi 15 phút (18:00-05:00 giờ VN, Thứ 7 & CN)
   workflow_dispatch:
     inputs:
       gw:

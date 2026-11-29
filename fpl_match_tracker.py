@@ -1795,7 +1795,7 @@ function renderAll() {{
         return `<b>#${{m.no}}</b> (${{m.opp.mgr}} → <b>${{s.mgr}}</b>)`;
       }}).join(' • ');
       const srcNote = confirmedSource === 'github'
-        ? 'Đã đồng bộ chính thức trên GitHub — cả team mở link gốc đều thấy đội hình hai chiều này.'
+        ? 'Đã cập nhật thay đổi người.'
         : 'Đã khóa trên máy bạn & gắn vào link URL. Bấm <b>Lưu chốt lên GitHub</b> để cố định cho cả team ở link gốc.';
       banner.className = 'confirm-banner show';
       banner.innerHTML = `

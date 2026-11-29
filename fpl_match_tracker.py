@@ -870,8 +870,8 @@ def build_html(gw, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs
   <div class="section-bar">
     <h2>Bảng Đối chiếu 11 Cặp Đấu Chính Thức</h2>
     <label class="toggle-label">
-      <input type="checkbox" id="hoverToggle" checked>
-      Tự mở thẻ đối đầu khi rê chuột (Bấm vào dòng để ghim cố định)
+      <input type="checkbox" id="hoverToggle">
+      Bật xem nhanh khi rê chuột vào nút 🔍 Soi
     </label>
   </div>
   <div class="table-wrap">
@@ -1378,36 +1378,36 @@ function render() {{
       }})
     ).join('');
 
-    const hoverEvents = `onmouseenter="scheduleShowRivals(${{idx}})" onmouseleave="scheduleHideRivals()" onclick="openRivalsModal(${{idx}}, event)"`;
+    const hoverBtnEvents = `onmouseenter="scheduleShowRivals(${{idx}})" onmouseleave="scheduleHideRivals()"`;
 
     tbody.innerHTML += `
       <tr class="match-row ${{chosenSubId ? 'sub-active' : ''}} ${{isTopOppTarget && threat.drop >= 0.15 ? 'opp-target' : ''}}">
-        <td class="hover-trigger" ${{hoverEvents}}>
+        <td>
           <b>${{m.no}}</b><br>
-          <button class="btn btn-view" onclick="openRivalsModal(${{idx}}, event)">🔍 Soi</button>
+          <button class="btn btn-view" ${{hoverBtnEvents}} onclick="openRivalsModal(${{idx}}, event)">🔍 Soi</button>
         </td>
-        <td class="hover-trigger" ${{hoverEvents}}>
+        <td>
           <b>${{vn.mgr}}</b> <span class="rem">(${{vn.team}})</span>${{vn.chip ? `<span class="chip">${{vn.chip}}</span>` : ''}}<br>
           <span class="rem">C: ${{vn.cap}} | Còn: <b>${{vn.remaining.length}}</b> (+${{vn.rem_xpts_total.toFixed(1)}} xPts)</span>
         </td>
-        <td class="hover-trigger" ${{hoverEvents}}>
+        <td>
           <b>${{vn.net}}</b>${{vn.hits ? `<span class="hits">(-${{vn.hits}})</span>` : ''}} → <b style="color:#38bdf8">${{vn.proj_net.toFixed(1)}}</b>
         </td>
-        <td class="hover-trigger ${{deltaCls}}" ${{hoverEvents}}>
+        <td class="${{deltaCls}}">
           <div>Hiện tại: ${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</div>
           <div>Dự kiến: ${{pr.projMargin > 0 ? '+' : ''}}${{pr.projMargin.toFixed(1)}}</div>
         </td>
-        <td class="hover-trigger" ${{hoverEvents}}>
+        <td>
           <b class="${{pwPct >= 60 ? 'win' : (pwPct <= 40 ? 'lose' : 'draw')}}">${{pwPct}}%</b>
           <span class="rem">(EV: ${{pr.ev.toFixed(2)}})</span>
           <div class="bar-wrap"><div class="bar-fill" style="width:${{pwPct}}%"></div></div>
         </td>
-        <td class="hover-trigger" ${{hoverEvents}}>
+        <td>
           <b>${{opp.mgr}}</b> ${{opp.team ? `<span class="rem">(${{opp.team}})</span>` : ''}}${{opp.chip ? `<span class="chip">${{opp.chip}}</span>` : ''}}<br>
           <b>${{opp.net}}</b>${{opp.hits ? `<span class="hits">(-${{opp.hits}})</span>` : ''}} → <b>${{opp.proj_net.toFixed(1)}}</b>
           <span class="rem">(Còn ${{opp.remaining.length}})</span>
         </td>
-        <td class="hover-trigger" ${{hoverEvents}}>
+        <td>
           <div class="diff-vn">VN: ${{pr.diffA.join(', ') || '—'}}</div>
           <div class="diff-opp">ĐThủ: ${{pr.diffB.join(', ') || '—'}}</div>
         </td>

@@ -17,6 +17,12 @@ CACHE_DIR = Path("cache")
 OUTPUT_HTML = Path("index.html")
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "DucLMN/vn-fpl-live")
 GITHUB_BRANCH = "main"
+
+# Dán link Cloudflare Worker của bạn vào đây để bật chế độ Live 45 giây thực sự:
+# Ví dụ: WORKER_URL = "https://fpl-live-proxy.minhduc-ttvt.workers.dev/"
+WORKER_URL = os.environ.get("FPL_WORKER_URL", "").strip()
+LIVE_POLL_SECONDS = 45                       # Chu kỳ cập nhật điểm & Events Feed (giây)
+
 TARGET_GW = None                             # None = tự lấy vòng hiện tại (is_current)
 MAX_VN_SUBS = 2                              # Số quyền thay dự bị tối đa của Vietnam Team
 MAX_OPP_SUBS = 2                             # Số quyền thay dự bị tối đa của Đối thủ
@@ -33,13 +39,7 @@ def extract_gw_from_name(path_obj):
 
 
 def resolve_gw_and_excel(fpl_current_gw, gw_override=None, explicit_path=None):
-    """
-    Xác định file Excel và Gameweek thực tế cần hiển thị:
-    - Nếu có file khớp GW hiện tại -> chạy GW hiện tại.
-    - Nếu đã qua deadline vòng mới (VD: GW13) nhưng CHƯA upload file Excel GW13 ->
-      tự giữ nguyên vòng gần nhất đã có file (VD: GW12) ở chế độ Chung cuộc & báo chờ Excel GW13,
-      tránh kéo nhầm điểm GW13 đắp lên danh sách cặp đấu GW12.
-    """
+    """Giữ nguyên vòng gần nhất đã có file Excel nếu vòng mới qua deadline nhưng chưa có file."""
     if explicit_path:
         p = Path(explicit_path)
         if not p.exists():
@@ -119,7 +119,7 @@ def read_excel(filepath):
 
 
 def extract_solio_xpts(raw_json, target_gw, players_by_id):
-    """Trích xuất xPts cho đúng target_gw từ JSON của Solio Analytics (siết chặt kiểm tra đúng số GW)."""
+    """Trích xuất xPts cho đúng target_gw từ JSON của Solio Analytics."""
     xpts = {}
     gw_str = str(target_gw)
     gw_keys = [
@@ -186,7 +186,6 @@ def extract_solio_xpts(raw_json, target_gw, players_by_id):
             continue
 
         xp_val = None
-
         for k in gw_keys:
             if k in rec:
                 v = rec[k]
@@ -300,11 +299,10 @@ def build_fallback_xpts(bs_data, fixtures):
 
 
 def load_xpts(bs_data, fixtures, gw, players_by_id, force_refresh_solio=False):
-    """Ưu tiên đọc cache/solio_gw{gw}.json đã đóng băng trước deadline; thiếu mới thử API hoặc Fallback."""
     fallback = build_fallback_xpts(bs_data, fixtures)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_candidates = [CACHE_DIR / f"solio_gw{gw}.json", Path(f"solio_gw{gw}.json")]
-    source_label = "FPL Nội bộ (Fallback)"
+    source_label = "FPL Model"
     solio_xpts = {}
 
     if not force_refresh_solio:
@@ -314,7 +312,7 @@ def load_xpts(bs_data, fixtures, gw, players_by_id, force_refresh_solio=False):
                     raw = json.loads(cf.read_text(encoding="utf-8"))
                     solio_xpts = extract_solio_xpts(raw, gw, players_by_id)
                     if len(solio_xpts) >= 100:
-                        source_label = f"Solio Analytics (Snapshot {cf.as_posix()} - {len(solio_xpts)} cầu thủ)"
+                        source_label = "Solio Analytics"
                         break
                 except Exception as e:
                     print(f"[Cảnh báo] Lỗi đọc cache {cf}: {e}")
@@ -329,15 +327,69 @@ def load_xpts(bs_data, fixtures, gw, players_by_id, force_refresh_solio=False):
                     solio_xpts = parsed
                     out_cf = CACHE_DIR / f"solio_gw{gw}.json"
                     out_cf.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
-                    source_label = f"Solio Analytics (Live API -> đã lưu {out_cf.as_posix()}, {len(solio_xpts)} cầu thủ)"
-                else:
-                    print(f"[Lưu ý] Solio API hiện không có cột cho GW{gw}. Dùng mô hình FPL dự phòng.")
+                    source_label = "Solio Analytics"
         except Exception as e:
-            print(f"[Cảnh báo] Không kết nối được Solio Analytics ({e}). Dùng mô hình FPL dự phòng.")
+            print(f"[Cảnh báo] Không kết nối được Solio Analytics ({e}).")
 
     merged = dict(fallback)
     merged.update(solio_xpts)
     return merged, source_label
+
+
+def compact_fixtures(fixtures):
+    keep_stats = {"goals_scored", "assists", "own_goals", "penalties_saved", "penalties_missed", "red_cards", "bonus", "bps"}
+    out = []
+    for fx in fixtures:
+        ko_ms = 0
+        if fx.get("kickoff_time"):
+            try:
+                ko_ms = int(datetime.fromisoformat(fx["kickoff_time"].replace("Z", "+00:00")).timestamp() * 1000)
+            except Exception:
+                ko_ms = 0
+        st_clean = []
+        for s in fx.get("stats", []):
+            if s.get("identifier") in keep_stats:
+                st_clean.append({
+                    "i": s["identifier"],
+                    "h": [[x["element"], x["value"]] for x in s.get("h", [])],
+                    "a": [[x["element"], x["value"]] for x in s.get("a", [])],
+                })
+        out.append({
+            "id": fx["id"],
+            "h": fx["team_h"],
+            "a": fx["team_a"],
+            "hs": fx.get("team_h_score"),
+            "as": fx.get("team_a_score"),
+            "st": bool(fx.get("started")),
+            "fp": bool(fx.get("finished_provisional")),
+            "fin": bool(fx.get("finished")),
+            "min": fx.get("minutes") or 0,
+            "ko": ko_ms,
+            "stats": st_clean,
+        })
+    return out
+
+
+def compact_live_elements(live_raw):
+    """Đóng gói dữ liệu live theo mảng [pts, mins, g, a, cs, gc, og, ps, pm, rc, bon]."""
+    out = {}
+    for e in live_raw:
+        s = e.get("stats", {})
+        if s.get("minutes", 0) > 0 or s.get("total_points", 0) != 0 or s.get("red_cards", 0) > 0:
+            out[str(e["id"])] = [
+                s.get("total_points", 0),
+                s.get("minutes", 0),
+                s.get("goals_scored", 0),
+                s.get("assists", 0),
+                s.get("clean_sheets", 0),
+                s.get("goals_conceded", 0),
+                s.get("own_goals", 0),
+                s.get("penalties_saved", 0),
+                s.get("penalties_missed", 0),
+                s.get("red_cards", 0),
+                s.get("bonus", 0),
+            ]
+    return out
 
 
 def get_fpl_context(gw_override=None, explicit_excel=None, force_refresh_solio=False):
@@ -354,98 +406,42 @@ def get_fpl_context(gw_override=None, explicit_excel=None, force_refresh_solio=F
     )
     ev_info = next((e for e in bs["events"] if e["id"] == gw), fpl_current_ev)
 
-    clubs = {t["id"]: {"short": t["short_name"], "code": t["code"]} for t in bs["teams"]}
+    clubs = {str(t["id"]): {"s": t["short_name"], "n": t["name"], "c": t["code"]} for t in bs["teams"]}
     players = {}
     for p in bs["elements"]:
-        club = clubs.get(p["team"], {"short": "???", "code": 0})
         photo_code = str(p.get("code") or str(p.get("photo", "")).replace(".jpg", ""))
         players[p["id"]] = {
             "name": p["web_name"],
             "pos": p["element_type"],
-            "pos_name": POS_MAP.get(p["element_type"], "MID"),
             "team": p["team"],
-            "club": club["short"],
-            "club_code": club["code"],
             "cost": round((p.get("now_cost") or 0) / 10.0, 1),
             "photo_code": photo_code,
         }
 
     fixtures = requests.get(f"{FPL_BASE}/fixtures/?event={gw}", headers=HEADERS, timeout=20).json()
     live_raw = requests.get(f"{FPL_BASE}/event/{gw}/live/", headers=HEADERS, timeout=20).json()["elements"]
-    live = {e["id"]: e["stats"] for e in live_raw}
 
-    # Xác định trạng thái kết thúc vòng đấu
     all_fx_finished = bool(fixtures) and all(f.get("finished_provisional") or f.get("finished") for f in fixtures)
     gw_finished = bool(ev_info.get("finished")) or all_fx_finished
     gw_official = bool(ev_info.get("finished")) and bool(ev_info.get("data_checked"))
 
     if gw_finished:
-        xpts_map, xpts_source = {}, "Vòng đấu đã kết thúc (Điểm chung cuộc)"
+        xpts_map, xpts_source = {}, "Chung cuộc"
     else:
         xpts_map, xpts_source = load_xpts(bs, fixtures, gw, players, force_refresh_solio=force_refresh_solio)
 
-    team_fixtures = defaultdict(list)
-    prov_bonus = defaultdict(int)
-
-    for fx in fixtures:
-        team_fixtures[fx["team_h"]].append(fx)
-        team_fixtures[fx["team_a"]].append(fx)
-
-        has_official_bonus = any(s["identifier"] == "bonus" and (s["a"] or s["h"]) for s in fx.get("stats", []))
-        if fx["started"] and not has_official_bonus:
-            bps_list = []
-            for s in fx.get("stats", []):
-                if s["identifier"] == "bps":
-                    for item in s["h"] + s["a"]:
-                        bps_list.append((item["value"], item["element"]))
-            bps_list.sort(reverse=True)
-            ranks, idx = [], 0
-            while idx < len(bps_list) and len(ranks) < 3:
-                score = bps_list[idx][0]
-                tied = [el for val, el in bps_list if val == score]
-                ranks.append(tied)
-                idx += len(tied)
-            pts_award = 3
-            for group in ranks:
-                if pts_award <= 0:
-                    break
-                for el in group:
-                    prov_bonus[el] += pts_award
-                pts_award -= len(group)
-
-    def team_status(team_id):
-        fxs = team_fixtures.get(team_id, [])
-        if not fxs:
-            return "finished"
-        if all(f["finished_provisional"] for f in fxs):
-            return "finished"
-        if any(f["started"] and not f["finished_provisional"] for f in fxs):
-            return "in_play"
-        return "to_play"
-
-    next_expected_gw = fpl_current_gw if waiting_for_current_gw else (fpl_next_ev["id"] if fpl_next_ev else gw + 1)
-    next_deadline_vn = ""
-    if not waiting_for_current_gw and fpl_next_ev and fpl_next_ev.get("deadline_time"):
-        try:
-            dt_utc = datetime.fromisoformat(fpl_next_ev["deadline_time"].replace("Z", "+00:00"))
-            dt_vn = dt_utc.astimezone(timezone(timedelta(hours=7)))
-            next_deadline_vn = dt_vn.strftime("%H:%M %d/%m/%Y (GMT+7)")
-        except Exception:
-            next_deadline_vn = ""
-
-    # Tạo danh sách khung giờ đang thi đấu [bắt đầu, +3 tiếng] cho các trận chưa kết thúc chính thức
+    # Khung giờ thi đấu (từ lúc khai cuộc -> +3 tiếng) cho auto-poll
     raw_windows = []
     for fx in fixtures:
         if fx.get("finished"):
             continue
         ko = fx.get("kickoff_time")
-        if not ko:
-            continue
-        try:
-            dt_ko = datetime.fromisoformat(ko.replace("Z", "+00:00"))
-            raw_windows.append([int(dt_ko.timestamp() * 1000), int((dt_ko + timedelta(hours=3)).timestamp() * 1000)])
-        except Exception:
-            pass
+        if ko:
+            try:
+                dt_ko = datetime.fromisoformat(ko.replace("Z", "+00:00"))
+                raw_windows.append([int(dt_ko.timestamp() * 1000), int((dt_ko + timedelta(hours=3)).timestamp() * 1000)])
+            except Exception:
+                pass
     raw_windows.sort()
     live_windows = []
     for s_ms, e_ms in raw_windows:
@@ -453,6 +449,21 @@ def get_fpl_context(gw_override=None, explicit_excel=None, force_refresh_solio=F
             live_windows[-1][1] = max(live_windows[-1][1], e_ms)
         else:
             live_windows.append([s_ms, e_ms])
+
+    # Đóng gói dữ liệu cầu thủ gọn cho JS: [name, pos, team_id, cost, photo_code, xpts]
+    players_compact = {
+        str(pid): [p["name"], p["pos"], p["team"], p["cost"], p["photo_code"], round(xpts_map.get(pid, 2.5), 2)]
+        for pid, p in players.items()
+    }
+
+    next_expected_gw = fpl_current_gw if waiting_for_current_gw else (fpl_next_ev["id"] if fpl_next_ev else gw + 1)
+    next_deadline_vn = ""
+    if not waiting_for_current_gw and fpl_next_ev and fpl_next_ev.get("deadline_time"):
+        try:
+            dt_utc = datetime.fromisoformat(fpl_next_ev["deadline_time"].replace("Z", "+00:00"))
+            next_deadline_vn = dt_utc.astimezone(timezone(timedelta(hours=7))).strftime("%H:%M %d/%m/%Y")
+        except Exception:
+            next_deadline_vn = ""
 
     gw_meta = {
         "gw": gw,
@@ -464,10 +475,11 @@ def get_fpl_context(gw_override=None, explicit_excel=None, force_refresh_solio=F
         "next_deadline_vn": next_deadline_vn,
         "live_windows": live_windows,
     }
-    return gw_meta, excel_path, players, live, prov_bonus, team_status, xpts_map, xpts_source
+    return gw_meta, excel_path, clubs, players_compact, compact_fixtures(fixtures), compact_live_elements(live_raw), xpts_source
 
 
-def analyze_team(team_info, gw, players, live, prov_bonus, team_status, xpts_map):
+def fetch_team_picks(team_info, gw):
+    """Lấy đội hình 15 cầu thủ (picks), chip, hits và overall của từng đội để trình duyệt tự tính live."""
     tid = team_info["id"]
     team_name = team_info.get("team", "").strip()
 
@@ -486,194 +498,44 @@ def analyze_team(team_info, gw, players, live, prov_bonus, team_status, xpts_map
     except Exception as e:
         return {
             **team_info, "team": team_name, "error": str(e),
-            "net": 0, "gross": 0, "hits": 0, "overall": 0, "chip": "", "cap": "",
-            "cap_info": None, "lineup": [], "remaining": [], "rem_xpts_total": 0.0, "proj_net": 0.0,
+            "hits": 0, "chip": "", "overall_static": 0, "eh_points": 0, "picks": [],
         }
 
-    picks = data["picks"]
-    chip = data.get("active_chip") or ""
     eh = data.get("entry_history", {})
-    hits = eh.get("event_transfers_cost", 0)
-    overall_pts = eh.get("total_points", 0)
-
-    def p_pts(pid):
-        return live.get(pid, {}).get("total_points", 0) + prov_bonus.get(pid, 0)
-
-    def p_min(pid):
-        return live.get(pid, {}).get("minutes", 0)
-
-    def p_done_zero(pid):
-        return p_min(pid) == 0 and team_status(players[pid]["team"]) == "finished"
-
-    if chip == "bboost":
-        active = list(picks)
-    else:
-        starters = [p for p in picks if p["position"] <= 11]
-        bench = [p for p in picks if p["position"] > 11]
-        active = list(starters)
-
-        if p_done_zero(active[0]["element"]) and p_min(bench[0]["element"]) > 0:
-            active[0] = bench[0]
-
-        outfield_bench = [b for b in bench[1:] if p_min(b["element"]) > 0]
-        for i in range(1, 11):
-            if p_done_zero(active[i]["element"]):
-                for b in list(outfield_bench):
-                    test_lineup = active[:i] + [b] + active[i + 1:]
-                    defs = sum(1 for x in test_lineup if players[x["element"]]["pos"] == 2)
-                    fwds = sum(1 for x in test_lineup if players[x["element"]]["pos"] == 4)
-                    if defs >= 3 and fwds >= 1:
-                        active[i] = b
-                        outfield_bench.remove(b)
-                        break
-
-    cap_pick = next((p for p in picks if p["is_captain"]), None)
-    vc_pick = next((p for p in picks if p["is_vice_captain"]), None)
-    cap_mult = 3 if chip == "3xc" else 2
-    effective_cap_id = cap_pick["element"] if cap_pick else None
-    if cap_pick and p_done_zero(cap_pick["element"]) and vc_pick and p_min(vc_pick["element"]) > 0:
-        effective_cap_id = vc_pick["element"]
-
-    total_pts = 0
-    remaining = []
-    lineup_details = []
-    cap_info = None
-    rem_xpts_total = 0.0
-
-    for p in active:
-        pid = p["element"]
-        pmeta = players[pid]
-        mult = cap_mult if pid == effective_cap_id else 1
-        raw_pts = p_pts(pid)
-        scored_pts = raw_pts * mult
-        total_pts += scored_pts
-        st = team_status(pmeta["team"])
-
-        rem_xp = 0.0
-        if st != "finished":
-            base_xp = xpts_map.get(pid, 2.5)
-            mins = p_min(pid)
-            if st == "to_play":
-                rem_xp = base_xp
-            else:
-                if mins == 0:
-                    rem_xp = round(base_xp * 0.25, 2)
-                else:
-                    rem_frac = max(0.0, (90.0 - mins) / 90.0)
-                    extra_60 = 1.0 if mins < 60 else 0.0
-                    rem_xp = round(extra_60 + max(0.0, base_xp - 2.0) * rem_frac, 2)
-            rem_xpts_total += rem_xp * mult
-            remaining.append({
-                "id": pid,
-                "name": pmeta["name"],
-                "mult": mult,
-                "status": st,
-                "xp": rem_xp,
-            })
-
-        item = {
-            "id": pid,
-            "name": pmeta["name"],
-            "pos": pmeta["pos"],
-            "pos_name": pmeta["pos_name"],
-            "club": pmeta["club"],
-            "club_code": pmeta["club_code"],
-            "cost": pmeta["cost"],
-            "photo": pmeta["photo_code"],
-            "mult": mult,
-            "pts": scored_pts,
-            "raw_pts": raw_pts,
-            "status": st,
-            "xp": rem_xp,
-        }
-        lineup_details.append(item)
-        if pid == effective_cap_id:
-            cap_info = item
-
-    lineup_details.sort(key=lambda x: (x["pos"], -x["pts"], x["name"]))
-    net = total_pts - hits
+    picks_compact = [
+        [p["element"], p["position"], 1 if p["is_captain"] else 0, 1 if p["is_vice_captain"] else 0]
+        for p in data["picks"]
+    ]
     return {
         **team_info,
         "team": team_name,
-        "net": net,
-        "gross": total_pts,
-        "hits": hits,
-        "overall": overall_pts,
-        "chip": chip,
-        "cap": players[effective_cap_id]["name"] if effective_cap_id else "",
-        "cap_info": cap_info,
-        "lineup": lineup_details,
-        "remaining": remaining,
-        "rem_xpts_total": round(rem_xpts_total, 2),
-        "proj_net": round(net + rem_xpts_total, 2),
+        "hits": eh.get("event_transfers_cost", 0),
+        "chip": data.get("active_chip") or "",
+        "overall_static": eh.get("total_points", 0),
+        "eh_points": eh.get("points", 0),
+        "picks": picks_compact,
     }
 
 
-def match_win_probs(team_a, team_b):
-    map_a, map_b, xp_by_id = {}, {}, {}
-    for p in team_a["remaining"]:
-        map_a[p["id"]] = map_a.get(p["id"], 0) + p["mult"]
-        xp_by_id[p["id"]] = p["xp"]
-    for p in team_b["remaining"]:
-        map_b[p["id"]] = map_b.get(p["id"], 0) + p["mult"]
-        xp_by_id[p["id"]] = p["xp"]
-
-    exp_diff, var_rem = 0.0, 0.0
-    for pid in set(map_a) | set(map_b):
-        net_mult = map_a.get(pid, 0) - map_b.get(pid, 0)
-        if net_mult == 0:
-            continue
-        xp = xp_by_id.get(pid, 2.5)
-        exp_diff += net_mult * xp
-        sd_p = max(1.8, 1.7 * math.sqrt(max(xp, 0.3)))
-        var_rem += (net_mult * sd_p) ** 2
-
-    proj_margin = (team_a["net"] - team_b["net"]) + exp_diff
-    if var_rem == 0:
-        pw = 1.0 if proj_margin > 0 else 0.0
-        pd = 1.0 if proj_margin == 0 else 0.0
-        pl = 1.0 if proj_margin < 0 else 0.0
-        return round(proj_margin, 2), pw, pd, pl
-
-    sd = math.sqrt(var_rem)
-    cdf = lambda x: 0.5 * (1.0 + math.erf((x - proj_margin) / (sd * math.sqrt(2))))
-    pw, pd, pl = 1.0 - cdf(0.5), cdf(0.5) - cdf(-0.5), cdf(-0.5)
-    return round(proj_margin, 2), pw, pd, pl
-
-
-def calc_base_ev(matches_data, vn_subs_data, opp_subs_data, server_vn_subs=None, server_opp_subs=None):
-    server_vn_subs = server_vn_subs or {}
-    server_opp_subs = server_opp_subs or {}
-    vn_by_id = {s["id"]: s for s in vn_subs_data}
-    opp_by_id = {s["id"]: s for s in opp_subs_data}
-
-    total_ev = 0.0
-    for m in matches_data:
-        m_no = str(m["no"])
-        vn = vn_by_id.get(server_vn_subs.get(m_no), m["vn"])
-        opp = opp_by_id.get(server_opp_subs.get(m_no), m["opp"])
-        _, pw, pd, _ = match_win_probs(vn, opp)
-        total_ev += pw + 0.5 * pd
-    return round(total_ev, 2)
-
-
-def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp_subs_data, base_ev, server_vn_subs, server_opp_subs, has_server_subs_file):
+def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, xpts_source, matches_raw, vn_subs_raw, opp_subs_raw, server_vn_subs, server_opp_subs, has_server_subs_file):
     gw = gw_meta["gw"]
     vn_tz = timezone(timedelta(hours=7))
     updated_str = datetime.now(vn_tz).strftime("%H:%M %d/%m/%Y (GMT+7)")
     build_id = str(int(datetime.now(timezone.utc).timestamp()))
+
     payload = json.dumps({
         "gw": gw,
         "build_id": build_id,
-        "live_windows": gw_meta.get("live_windows", []),
+        "worker_url": WORKER_URL.rstrip("/"),
+        "poll_seconds": LIVE_POLL_SECONDS,
         "fpl_current_gw": gw_meta["fpl_current_gw"],
         "gw_finished": gw_meta["gw_finished"],
         "gw_official": gw_meta["gw_official"],
         "waiting_for_current_gw": gw_meta["waiting_for_current_gw"],
         "next_expected_gw": gw_meta["next_expected_gw"],
         "next_deadline_vn": gw_meta["next_deadline_vn"],
+        "live_windows": gw_meta["live_windows"],
         "updated": updated_str,
-        "excel_name": excel_name,
         "xpts_source": xpts_source,
         "github_repo": GITHUB_REPO,
         "github_branch": GITHUB_BRANCH,
@@ -682,24 +544,23 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
         "server_vn_subs": server_vn_subs,
         "server_opp_subs": server_opp_subs,
         "has_server_subs_file": has_server_subs_file,
-        "matches": matches_data,
-        "vn_subs": vn_subs_data,
-        "opp_subs": opp_subs_data,
-        "base_ev": base_ev,
+        "clubs": clubs,
+        "players": players_compact,
+        "fixtures": fixtures_compact,
+        "live": live_compact,
+        "matches": matches_raw,
+        "vn_subs": vn_subs_raw,
+        "opp_subs": opp_subs_raw,
     }, ensure_ascii=False)
 
-    page_title = (
-        f"FPL GW{gw} — Kết Quả Chung Cuộc"
-        if gw_meta["gw_finished"]
-        else f"FPL GW{gw} — Theo dõi Live & Thay Dự bị Hai Chiều"
-    )
+    page_title = f"FPL GW{gw} — Vietnam Team Live" if not gw_meta["gw_finished"] else f"FPL GW{gw} — Kết Quả Chung Cuộc"
     h1_badge = (
         '<span class="status-pill pill-final">🏆 KẾT QUẢ CHUNG CUỘC</span>'
         if gw_meta["gw_official"]
         else (
-            '<span class="status-pill pill-final-prov">🏁 CHUNG CUỘC (TẠM TÍNH)</span>'
+            '<span class="status-pill pill-final-prov">🏁 CHUNG CUỘC</span>'
             if gw_meta["gw_finished"]
-            else '<span class="status-pill pill-live">● ĐANG DIỄN RA (LIVE)</span>'
+            else '<span class="status-pill pill-live" id="liveBadge">● LIVE</span>'
         )
     )
 
@@ -719,33 +580,23 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
   .pill-live {{ background: #14532d; color: #4ade80; border: 1px solid #22c55e; }}
   .pill-final {{ background: #713f12; color: #fde047; border: 1px solid #eab308; }}
   .pill-final-prov {{ background: #1e3a8a; color: #93c5fd; border: 1px solid #3b82f6; }}
-  .subtitle {{ font-size: 12.5px; color: #94a3b8; margin-bottom: 14px; line-height: 1.5; }}
-  .summary {{ display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }}
+  .subtitle {{ font-size: 12.5px; color: #94a3b8; margin-bottom: 14px; line-height: 1.5; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+  .summary {{ display: flex; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }}
   .card {{ background: #1e293b; padding: 12px 16px; border-radius: 10px; border: 1px solid #334155; min-width: 185px; flex: 1; }}
   .card-title {{ font-size: 12px; color: #94a3b8; margin-bottom: 4px; }}
   .score-big {{ font-size: 22px; font-weight: 700; color: #38bdf8; }}
   .score-sub {{ font-size: 12px; color: #cbd5e1; margin-top: 2px; }}
-  .waiting-banner {{
-    background: linear-gradient(90deg, #1e1b4b, #312e81); border: 1px solid #6366f1;
-    border-radius: 10px; padding: 12px 16px; margin-bottom: 14px;
-    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
-  }}
-  .waiting-banner.urgent {{
-    background: linear-gradient(90deg, #431407, #7c2d12); border-color: #f97316;
-  }}
-  .waiting-text {{ font-size: 13px; color: #e0e7ff; line-height: 1.5; }}
-  .waiting-banner.urgent .waiting-text {{ color: #ffedd5; }}
-  .alert-box {{ background: #3b1219; border: 1px solid #ef4444; border-radius: 10px; padding: 12px 16px; margin-bottom: 14px; }}
-  .alert-title {{ font-weight: 700; color: #fca5a5; margin-bottom: 6px; font-size: 14px; }}
   .confirm-banner {{
     background: #064e3b; border: 1px solid #10b981; border-radius: 10px;
-    padding: 11px 16px; margin-bottom: 14px; display: none;
+    padding: 10px 15px; margin-bottom: 14px; display: none;
     justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
   }}
   .confirm-banner.show {{ display: flex; }}
   .confirm-banner-text {{ font-size: 13px; color: #d1fae5; line-height: 1.5; }}
+  .alert-box {{ background: #3b1219; border: 1px solid #ef4444; border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; }}
+  .alert-title {{ font-weight: 700; color: #fca5a5; margin-bottom: 6px; font-size: 14px; }}
   .plan-box {{ background: #172554; border: 1px solid #3b82f6; border-radius: 10px; padding: 12px 16px; margin-bottom: 18px; }}
-  .section-bar {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin: 14px 0 10px 0; }}
+  .section-bar {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 0 10px 0; }}
   .section-bar h2 {{ margin: 0; }}
   .toolbar-actions {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
   .toggle-label {{ font-size: 12px; color: #cbd5e1; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; background: #1e293b; padding: 5px 10px; border-radius: 8px; border: 1px solid #334155; }}
@@ -783,7 +634,7 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
   .sub-lbl {{ font-size: 10.5px; font-weight: 700; padding: 2px 5px; border-radius: 4px; width: 28px; text-align: center; flex-shrink: 0; }}
   .sub-lbl-vn {{ background: #1d4ed8; color: #dbeafe; }}
   .sub-lbl-opp {{ background: #7e22ce; color: #f3e8ff; }}
-  select {{ background: #0f172a; color: #f8fafc; border: 1px solid #475569; padding: 3px 5px; border-radius: 6px; font-size: 11.5px; width: 150px; }}
+  select {{ background: #0f172a; color: #f8fafc; border: 1px solid #475569; padding: 4px 6px; border-radius: 6px; font-size: 11.5px; width: 150px; }}
   select.sel-opp {{ border-color: #7e22ce; }}
   .btn {{ background: #2563eb; color: #fff; border: none; padding: 6px 11px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; text-decoration: none; display: inline-block; }}
   .btn:hover {{ background: #1d4ed8; }}
@@ -792,13 +643,13 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
   .btn-confirm:hover {{ background: #15803d; }}
   .btn-github {{ background: #7c3aed; }}
   .btn-github:hover {{ background: #6d28d9; }}
-  .btn-upload {{ background: #ea580c; }}
-  .btn-upload:hover {{ background: #c2410c; }}
   .btn-active {{ background: #16a34a; }}
   .btn-copy {{ background: #0d9488; }}
   .btn-copy:hover {{ background: #0f766e; }}
   .btn-reset {{ background: #475569; }}
   .btn-reset:hover {{ background: #334155; }}
+  .btn-refresh {{ background: #0284c7; padding: 4px 10px; font-size: 11.5px; }}
+  .btn-refresh:hover {{ background: #0369a1; }}
   .btn-view {{ background: #4f46e5; padding: 3px 8px; font-size: 11px; margin-top: 5px; display: inline-block; }}
   .btn-view:hover {{ background: #4338ca; }}
   .sub-active {{ background: #172554 !important; }}
@@ -809,7 +660,60 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
   .grid2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }}
   @media (max-width: 1100px) {{ .grid2 {{ grid-template-columns: 1fr; }} }}
 
-  /* ===== RIVALS HOVER / PINNED POPOVER ===== */
+  /* ===== LIVE EVENTS FEED (Phong cách LiveFPL) ===== */
+  .feed-box {{
+    background: #1e293b; border: 1px solid #334155; border-radius: 12px;
+    padding: 14px 16px; margin-bottom: 18px;
+  }}
+  .feed-head {{
+    display: flex; justify-content: space-between; align-items: center;
+    flex-wrap: wrap; gap: 10px; margin-bottom: 10px; padding-bottom: 10px;
+    border-bottom: 1px solid #334155;
+  }}
+  .feed-controls {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+  .feed-select {{ width: auto; min-width: 170px; font-size: 12px; padding: 5px 8px; }}
+  .feed-list {{ max-height: 350px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 4px; }}
+  .feed-item {{
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+    background: #0f172a; border: 1px solid #334155; border-radius: 9px;
+    padding: 9px 12px; transition: border-color 0.15s;
+  }}
+  .feed-item.impact-pos {{ border-left: 4px solid #22c55e; }}
+  .feed-item.impact-neg {{ border-left: 4px solid #ef4444; }}
+  .feed-item.impact-mix {{ border-left: 4px solid #f59e0b; }}
+  .feed-item.is-new {{ background: #132238; border-color: #38bdf8; }}
+  .feed-left {{ display: flex; align-items: flex-start; gap: 10px; min-width: 0; }}
+  .feed-icon {{
+    width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center;
+    justify-content: center; font-size: 14px; font-weight: 800; flex-shrink: 0;
+  }}
+  .fi-goal {{ background: #14532d; color: #4ade80; }}
+  .fi-assist {{ background: #1e3a8a; color: #60a5fa; }}
+  .fi-red {{ background: #7f1d1d; color: #fca5a5; }}
+  .fi-pen {{ background: #78350f; color: #fde047; }}
+  .fi-bonus {{ background: #581c87; color: #e9d5ff; }}
+  .fi-score {{ background: #334155; color: #f8fafc; }}
+  .feed-title {{ font-size: 13.5px; font-weight: 700; color: #f8fafc; }}
+  .feed-meta {{ font-size: 11.5px; color: #94a3b8; margin-top: 2px; }}
+  .feed-impacts {{ display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; max-width: 48%; }}
+  @media (max-width: 720px) {{
+    .feed-item {{ flex-direction: column; }}
+    .feed-impacts {{ max-width: 100%; justify-content: flex-start; }}
+  }}
+  .imp-tag {{ font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }}
+  .imp-vn {{ background: #14532d; color: #86efac; border: 1px solid #22c55e; }}
+  .imp-opp {{ background: #7f1d1d; color: #fecaca; border: 1px solid #ef4444; }}
+  .imp-neu {{ background: #334155; color: #cbd5e1; }}
+
+  .live-toast {{
+    display: none; position: fixed; right: 18px; bottom: 18px; z-index: 9990;
+    background: #0f766e; color: #f0fdfa; border: 1px solid #2dd4bf;
+    padding: 10px 14px; border-radius: 10px; box-shadow: 0 12px 30px rgba(0,0,0,0.4);
+    font-size: 13px; font-weight: 600; cursor: pointer;
+  }}
+  .live-toast.show {{ display: block; }}
+
+  /* ===== RIVALS POPOVER ===== */
   .rv-backdrop {{ display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.58); backdrop-filter: blur(2px); z-index: 9998; }}
   .rv-backdrop.pinned {{ display: block; }}
   .rv-popover {{
@@ -888,37 +792,32 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
   .rv-p-pts {{ font-size: 14px; font-weight: 800; color: #4f46e5; white-space: nowrap; text-align: right; }}
   .rv-p-pts.rival {{ color: #9333ea; }}
   .rv-p-xp {{ font-size: 10.5px; color: #64748b; font-weight: 600; }}
-  .live-toast {{
-    display: none; position: fixed; right: 18px; bottom: 18px; z-index: 9990;
-    background: #0f766e; color: #f0fdfa; border: 1px solid #2dd4bf;
-    padding: 10px 14px; border-radius: 10px; box-shadow: 0 12px 30px rgba(0,0,0,0.4);
-    font-size: 13px; font-weight: 600; cursor: pointer;
-  }}
-  .live-toast.show {{ display: block; }}
 </style>
 </head>
 <body>
   <h1><span>FPL GW{gw} — Vietnam Team Matchup</span> {h1_badge}</h1>
   <div class="subtitle">
-    Cập nhật lúc: <b>{updated_str}</b> | File: <b>{excel_name}</b> | Nguồn xPts: <b>{xpts_source}</b><span id="autoRefreshStatus"></span>
+    <span>Cập nhật: <b id="lastUpdatedTxt">{updated_str}</b></span>
+    <span id="liveStatusTxt"></span>
+    <button class="btn btn-refresh hidden" id="manualRefreshBtn" onclick="pollLiveNow(true)">🔄 Làm mới ngay</button>
   </div>
 
+  <!-- 1. TỔNG QUAN TỶ SỐ -->
   <div class="summary" id="summary"></div>
-  <div id="waitingBanner"></div>
   <div id="confirmBanner" class="confirm-banner"></div>
-  <div id="oppAlertBox"></div>
 
-  <!-- 1. BẢNG ĐỐI CHIẾU 11 CẶP ĐẤU CHÍNH THỨC -->
+  <!-- 2. ƯU TIÊN HÀNG ĐẦU: BẢNG ĐỐI CHIẾU 11 CẶP ĐẤU CHÍNH THỨC -->
   <div class="section-bar">
-    <h2 id="mainTableTitle">Bảng Đối chiếu 11 Cặp Đấu Chính Thức</h2>
+    <h2 id="mainTableTitle">Bảng Đối chiếu 11 Cặp Đấu Chính Thức — GW{gw}</h2>
     <div class="toolbar-actions">
       <label class="toggle-label">
         <input type="checkbox" id="hoverToggle">
-        Xem nhanh khi rê chuột vào nút 🔍 Soi
+        Xem nhanh khi rê chuột vào 🔍 Soi
       </label>
       <button class="btn btn-confirm" id="confirmBtn" onclick="confirmSubstitutions()">✅ Xác nhận thay dự bị</button>
       <button class="btn btn-copy" id="copyBtn" onclick="copyReport()">📋 Copy báo cáo gửi nhóm</button>
       <button class="btn btn-reset" id="resetBtn" onclick="resetSubs()">Khôi phục đội hình gốc</button>
+      <button class="btn btn-reset hidden" id="editFinalBtn" onclick="toggleEditFinalSubs()">🔧 Sửa thay người</button>
     </div>
   </div>
   <div class="table-wrap">
@@ -928,11 +827,36 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
     </table>
   </div>
 
-  <!-- 2. TOP 5 PHƯƠNG ÁN THAY DỰ BỊ VN TỐI ƯU (TỰ ẨN KHI VÒNG ĐẤU ĐÃ KẾT THÚC) -->
+  <!-- 3. LIVE EVENTS FEED (SỰ KIỆN ẢNH HƯỞNG 11 CẶP ĐẤU) -->
+  <div class="feed-box" id="eventsFeedSection">
+    <div class="feed-head">
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span style="font-size:16px;">⚡</span>
+        <h2 style="margin:0;">Live Events Feed — Diễn biến ảnh hưởng 11 cặp đấu</h2>
+      </div>
+      <div class="feed-controls">
+        <select id="feedGameFilter" class="feed-select" onchange="renderEventsFeed()"></select>
+        <label class="toggle-label">
+          <input type="checkbox" id="feedImpactOnly" checked onchange="renderEventsFeed()">
+          Chỉ hiện sự kiện ảnh hưởng 11 cặp đấu
+        </label>
+        <label class="toggle-label">
+          <input type="checkbox" id="feedShowBonus" onchange="renderEventsFeed()">
+          Hiện biến động Bonus (BPS) &amp; Mất CS
+        </label>
+      </div>
+    </div>
+    <div class="feed-list" id="feedList"></div>
+  </div>
+
+  <!-- 4. CẢNH BÁO ĐỐI THỦ PHẢN CÔNG (ĐẨY XUỐNG DƯỚI) -->
+  <div id="oppAlertBox"></div>
+
+  <!-- 5. TƯ VẤN TOP 5 PHƯƠNG ÁN THAY DỰ BỊ TỐI ƯU (ĐẨY XUỐNG DƯỚI) -->
   <div class="plan-box" id="topPlansSection">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
       <div style="font-weight:700; color:#93c5fd; font-size:14.5px;" id="topPlansTitle">Top 5 Phương án Thay Dự bị VN Tối ưu</div>
-      <span class="rem">Tự động cập nhật lại nếu bạn nhập dự bị của Đối thủ ở cột cuối bảng trên</span>
+      <span class="rem">Tự động cập nhật lại theo điểm Live và phương án thay người của Đối thủ</span>
     </div>
     <div class="table-wrap">
       <table style="margin-bottom:0;">
@@ -950,16 +874,17 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
     </div>
   </div>
 
+  <!-- 6. DANH SÁCH DỰ BỊ HAI ĐỘI -->
   <div class="grid2">
     <div class="table-wrap">
-      <h2 id="vnSubTitle">Dự bị Vietnam Team</h2>
+      <h2>Dự bị Vietnam Team</h2>
       <table>
         <thead id="vnSubHead"></thead>
         <tbody id="vnSubBody"></tbody>
       </table>
     </div>
     <div class="table-wrap">
-      <h2 id="oppSubTitle">Dự bị Đối thủ</h2>
+      <h2>Dự bị Đối thủ</h2>
       <table>
         <thead id="oppSubHead"></thead>
         <tbody id="oppSubBody"></tbody>
@@ -969,17 +894,31 @@ def build_html(gw_meta, excel_name, xpts_source, matches_data, vn_subs_data, opp
 
   <div id="rvBackdrop" class="rv-backdrop" onclick="closeRivalsModal()"></div>
   <div id="rvPopover" class="rv-popover" onmouseenter="cancelHideRivals()" onmouseleave="scheduleHideRivals()"></div>
-  <div id="liveToast" class="live-toast" onclick="window.location.reload()">🔄 Đã có điểm live mới — Bấm để tải lại</div>
+  <div id="liveToast" class="live-toast" onclick="window.location.reload()">🔄 Đã có dữ liệu mới — Bấm để tải lại</div>
 
 <script>
 const DATA = {payload};
-const STORAGE_KEY = `fpl_confirmed_subs_v2_gw${{DATA.gw}}`;
+const POS_MAP = {{ 1: 'GKP', 2: 'DEF', 3: 'MID', 4: 'FWD' }};
+const STORAGE_SUBS_KEY = `fpl_confirmed_subs_v2_gw${{DATA.gw}}`;
+const STORAGE_EVT_TIME_KEY = `fpl_evt_times_gw${{DATA.gw}}`;
 
-let vnSubChoices = {{}};    // matchIdx -> String(vnSubId)
-let oppSubChoices = {{}};   // matchIdx -> String(oppSubId)
+let currentFixtures = DATA.fixtures || [];
+let currentLive = DATA.live || {{}};
+let currentGwFinished = !!DATA.gw_finished;
+let computedMatches = [];
+let computedVnSubs = [];
+let computedOppSubs = [];
+let baseEvLive = 0;
+
+let realtimeEvents = [];
+let eventTimeCache = {{}};
+try {{ eventTimeCache = JSON.parse(localStorage.getItem(STORAGE_EVT_TIME_KEY) || '{{}}'); }} catch (e) {{}}
+
+let vnSubChoices = {{}};
+let oppSubChoices = {{}};
 let isConfirmed = false;
-let confirmedSource = '';   // 'github' | 'url' | 'local'
-let editFinalSubs = false;  // Cho phép mở chỉnh sửa bổ sung khi vòng đã xong nếu quên lưu trước đó
+let confirmedSource = '';
+let editFinalSubs = false;
 let activePlanIdx = null;
 let currentTopPlans = [];
 let lastRenderState = {{}};
@@ -987,7 +926,526 @@ let rvHoverTimer = null;
 let rvHideTimer = null;
 let rvPinned = false;
 let rvCurrentIdx = null;
+let isPolling = false;
 
+/* ================= TÍNH TOÁN ĐIỂM LIVE TỪ FIXTURES + LIVE API ================= */
+function buildLiveContext(fixtures, liveMap) {{
+  const teamFixtures = {{}};
+  const provBonus = {{}};
+
+  fixtures.forEach(fx => {{
+    if (!teamFixtures[fx.h]) teamFixtures[fx.h] = [];
+    if (!teamFixtures[fx.a]) teamFixtures[fx.a] = [];
+    teamFixtures[fx.h].push(fx);
+    teamFixtures[fx.a].push(fx);
+
+    const hasOfficialBonus = (fx.stats || []).some(s => s.i === 'bonus' && (s.h.length || s.a.length));
+    if (fx.st && !hasOfficialBonus) {{
+      const bpsStat = (fx.stats || []).find(s => s.i === 'bps');
+      if (bpsStat) {{
+        const bpsList = [];
+        bpsStat.h.forEach(([el, val]) => bpsList.push([val, el]));
+        bpsStat.a.forEach(([el, val]) => bpsList.push([val, el]));
+        bpsList.sort((a, b) => b[0] - a[0]);
+        const ranks = [];
+        let idx = 0;
+        while (idx < bpsList.length && ranks.length < 3) {{
+          const score = bpsList[idx][0];
+          const tied = bpsList.filter(x => x[0] === score).map(x => x[1]);
+          ranks.push(tied);
+          idx += tied.length;
+        }}
+        let award = 3;
+        ranks.forEach(grp => {{
+          if (award <= 0) return;
+          grp.forEach(el => {{ provBonus[el] = (provBonus[el] || 0) + award; }});
+          award -= grp.length;
+        }});
+      }}
+    }}
+  }});
+
+  function teamStatus(teamId) {{
+    const fxs = teamFixtures[teamId] || [];
+    if (!fxs.length) return 'finished';
+    if (fxs.every(f => f.fp || f.fin)) return 'finished';
+    if (fxs.some(f => f.st && !f.fp && !f.fin)) return 'in_play';
+    return 'to_play';
+  }}
+
+  function teamNextKo(teamId) {{
+    const fxs = (teamFixtures[teamId] || []).filter(f => !f.fp && !f.fin && f.ko > 0);
+    if (!fxs.length) return 0;
+    return Math.min(...fxs.map(f => f.ko));
+  }}
+
+  return {{ teamFixtures, provBonus, teamStatus, teamNextKo }};
+}}
+
+function computeTeamLive(rawTeam, ctx, liveMap) {{
+  const picks = rawTeam.picks || [];
+  const chip = rawTeam.chip || '';
+  const hits = rawTeam.hits || 0;
+
+  const pStat = pid => liveMap[String(pid)] || [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const pPts = pid => pStat(pid)[0] + (ctx.provBonus[pid] || 0);
+  const pMin = pid => pStat(pid)[1];
+  const pMeta = pid => DATA.players[String(pid)] || ['Unknown', 3, 0, 0, '0', 2.5];
+  const pDoneZero = pid => pMin(pid) === 0 && ctx.teamStatus(pMeta(pid)[2]) === 'finished';
+
+  let active = [];
+  if (!picks.length) {{
+    active = [];
+  }} else if (chip === 'bboost') {{
+    active = [...picks];
+  }} else {{
+    const starters = picks.filter(p => p[1] <= 11);
+    const bench = picks.filter(p => p[1] > 11);
+    active = [...starters];
+
+    if (active.length >= 1 && bench.length >= 1 && pDoneZero(active[0][0]) && pMin(bench[0][0]) > 0) {{
+      active[0] = bench[0];
+    }}
+    const outfieldBench = bench.slice(1).filter(b => pMin(b[0]) > 0);
+    for (let i = 1; i < Math.min(11, active.length); i++) {{
+      if (pDoneZero(active[i][0])) {{
+        for (let bi = 0; bi < outfieldBench.length; bi++) {{
+          const b = outfieldBench[bi];
+          const test = [...active.slice(0, i), b, ...active.slice(i + 1)];
+          const defs = test.filter(x => pMeta(x[0])[1] === 2).length;
+          const fwds = test.filter(x => pMeta(x[0])[1] === 4).length;
+          if (defs >= 3 && fwds >= 1) {{
+            active[i] = b;
+            outfieldBench.splice(bi, 1);
+            break;
+          }}
+        }}
+      }}
+    }}
+  }}
+
+  const capPick = picks.find(p => p[2] === 1);
+  const vcPick = picks.find(p => p[3] === 1);
+  const capMult = chip === '3xc' ? 3 : 2;
+  let effCapId = capPick ? capPick[0] : null;
+  if (capPick && pDoneZero(capPick[0]) && vcPick && pMin(vcPick[0]) > 0) {{
+    effCapId = vcPick[0];
+  }}
+
+  let totalPts = 0, remXptsTotal = 0;
+  const remaining = [], lineup = [];
+  let capInfo = null;
+
+  active.forEach(pk => {{
+    const pid = pk[0];
+    const [name, pos, teamId, cost, photo, baseXp] = pMeta(pid);
+    const club = DATA.clubs[String(teamId)] || {{ s: '???', c: 0 }};
+    const mult = pid === effCapId ? capMult : 1;
+    const rawPts = pPts(pid);
+    const scored = rawPts * mult;
+    totalPts += scored;
+    const st = ctx.teamStatus(teamId);
+    const ko = ctx.teamNextKo(teamId);
+
+    let remXp = 0;
+    if (st !== 'finished' && !currentGwFinished) {{
+      const mins = pMin(pid);
+      if (st === 'to_play') {{
+        remXp = baseXp;
+      }} else {{
+        if (mins === 0) remXp = Math.round(baseXp * 0.25 * 100) / 100;
+        else {{
+          const remFrac = Math.max(0, (90 - mins) / 90);
+          const extra60 = mins < 60 ? 1 : 0;
+          remXp = Math.round((extra60 + Math.max(0, baseXp - 2) * remFrac) * 100) / 100;
+        }}
+      }}
+      remXptsTotal += remXp * mult;
+      remaining.push({{ id: pid, name, mult, status: st, xp: remXp, ko }});
+    }}
+
+    const item = {{
+      id: pid, name, pos, pos_name: POS_MAP[pos] || 'MID',
+      club: club.s, club_code: club.c, cost, photo,
+      mult, pts: scored, raw_pts: rawPts, status: st, xp: remXp
+    }};
+    lineup.push(item);
+    if (pid === effCapId) capInfo = item;
+  }});
+
+  lineup.sort((a, b) => (a.pos - b.pos) || (b.pts - a.pts) || a.name.localeCompare(b.name));
+  const net = totalPts - hits;
+  const liveOverall = (rawTeam.overall_static || 0) + (totalPts - (rawTeam.eh_points || 0));
+
+  return {{
+    id: rawTeam.id, mgr: rawTeam.mgr, team: rawTeam.team,
+    net, gross: totalPts, hits,
+    overall: liveOverall > 0 ? liveOverall : (rawTeam.overall_static || 0),
+    chip, cap: effCapId ? pMeta(effCapId)[0] : '',
+    cap_info: capInfo, lineup, remaining,
+    rem_xpts_total: Math.round(remXptsTotal * 100) / 100,
+    proj_net: Math.round((net + remXptsTotal) * 100) / 100,
+  }};
+}}
+
+function recomputeAllTeams() {{
+  const ctx = buildLiveContext(currentFixtures, currentLive);
+  if (currentFixtures.length && currentFixtures.every(f => f.fp || f.fin)) {{
+    currentGwFinished = true;
+  }}
+  computedMatches = DATA.matches.map(m => ({{
+    no: m.no,
+    vn: computeTeamLive(m.vn, ctx, currentLive),
+    opp: computeTeamLive(m.opp, ctx, currentLive),
+  }}));
+  computedVnSubs = DATA.vn_subs.map(s => computeTeamLive(s, ctx, currentLive));
+  computedOppSubs = DATA.opp_subs.map(s => computeTeamLive(s, ctx, currentLive));
+
+  baseEvLive = computedMatches.reduce((acc, m) => acc + calcMatchProbs(m.vn, m.opp).ev, 0);
+  return ctx;
+}}
+
+/* ================= LIVE POLLING QUA CLOUDFLARE WORKER (45s) ================= */
+function normalizeWorkerFixtures(rawFxs) {{
+  const keep = new Set(['goals_scored', 'assists', 'own_goals', 'penalties_saved', 'penalties_missed', 'red_cards', 'bonus', 'bps']);
+  return rawFxs.map(fx => ({{
+    id: fx.id, h: fx.team_h, a: fx.team_a,
+    hs: fx.team_h_score, as: fx.team_a_score,
+    st: !!fx.started, fp: !!fx.finished_provisional, fin: !!fx.finished,
+    min: fx.minutes || 0,
+    ko: fx.kickoff_time ? Date.parse(fx.kickoff_time) : 0,
+    stats: (fx.stats || []).filter(s => keep.has(s.identifier)).map(s => ({{
+      i: s.identifier,
+      h: (s.h || []).map(x => [x.element, x.value]),
+      a: (s.a || []).map(x => [x.element, x.value]),
+    }})),
+  }}));
+}}
+
+function normalizeWorkerLive(rawLiveJson) {{
+  const out = {{}};
+  (rawLiveJson.elements || []).forEach(e => {{
+    const s = e.stats || {{}};
+    if ((s.minutes || 0) > 0 || (s.total_points || 0) !== 0 || (s.red_cards || 0) > 0) {{
+      out[String(e.id)] = [
+        s.total_points || 0, s.minutes || 0, s.goals_scored || 0, s.assists || 0,
+        s.clean_sheets || 0, s.goals_conceded || 0, s.own_goals || 0,
+        s.penalties_saved || 0, s.penalties_missed || 0, s.red_cards || 0, s.bonus || 0
+      ];
+    }}
+  }});
+  return out;
+}}
+
+function nowClockStr() {{
+  return new Date().toLocaleTimeString('vi-VN', {{ hour: '2-digit', minute: '2-digit', hour12: false }});
+}}
+
+function detectRealtimeDiffs(oldFxs, newFxs, oldLive, newLive, oldCtx, newCtx) {{
+  const nowStr = nowClockStr();
+  const oldFxMap = Object.fromEntries(oldFxs.map(f => [f.id, f]));
+  const fxByClub = {{}};
+  newFxs.forEach(f => {{ fxByClub[f.h] = f; fxByClub[f.a] = f; }});
+
+  newFxs.forEach(nf => {{
+    const ofx = oldFxMap[nf.id];
+    if (ofx && nf.st && ((nf.hs ?? 0) !== (ofx.hs ?? 0) || (nf.as ?? 0) !== (ofx.as ?? 0))) {{
+      const hc = DATA.clubs[String(nf.h)]?.s || 'HOM';
+      const ac = DATA.clubs[String(nf.a)]?.s || 'AWY';
+      const key = `score_${{nf.id}}_${{nf.hs}}_${{nf.as}}`;
+      eventTimeCache[key] = nowStr;
+      realtimeEvents.unshift({{
+        key, type: 'score', fxId: nf.id, pid: null, ptsUnit: 0, isBonusOrCs: false, isNew: true,
+        time: nowStr, title: `Tỷ số thay đổi — ${{hc}} ${{nf.hs ?? 0}} - ${{nf.as ?? 0}} ${{ac}}`,
+        meta: `${{nowStr}} • ${{hc}} vs ${{ac}}${{nf.min ? ` • ${{nf.min}}'` : ''}}`,
+      }});
+    }}
+  }});
+
+  const statDefs = [
+    {{ idx: 2, type: 'goal', label: 'BÀN THẮNG', ptsFn: pos => (pos <= 2 ? 6 : (pos === 3 ? 5 : 4)) }},
+    {{ idx: 3, type: 'assist', label: 'KIẾN TẠO', ptsFn: () => 3 }},
+    {{ idx: 6, type: 'own_goal', label: 'PHẢN LƯỚI', ptsFn: () => -2 }},
+    {{ idx: 7, type: 'pen_save', label: 'CẢN PENALTY', ptsFn: () => 5 }},
+    {{ idx: 8, type: 'pen_miss', label: 'HỎNG PENALTY', ptsFn: () => -2 }},
+    {{ idx: 9, type: 'red', label: 'THẺ ĐỎ', ptsFn: () => -3 }},
+  ];
+
+  Object.entries(newLive).forEach(([pidStr, ns]) => {{
+    const os = oldLive[pidStr] || [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const pmeta = DATA.players[pidStr];
+    if (!pmeta) return;
+    const [pName, pos, clubId] = pmeta;
+    const fx = fxByClub[clubId];
+    const fxId = fx ? fx.id : 0;
+    const hc = fx ? (DATA.clubs[String(fx.h)]?.s || '') : '';
+    const ac = fx ? (DATA.clubs[String(fx.a)]?.s || '') : '';
+    const scoreTxt = fx ? `${{hc}} ${{fx.hs ?? 0}}-${{fx.as ?? 0}} ${{ac}}` : '';
+    const minTxt = fx && fx.min ? ` • ${{fx.min}}'` : '';
+
+    statDefs.forEach(sd => {{
+      const diff = (ns[sd.idx] || 0) - (os[sd.idx] || 0);
+      if (diff > 0) {{
+        const key = `${{sd.type}}_${{fxId}}_${{pidStr}}_${{ns[sd.idx]}}`;
+        eventTimeCache[key] = nowStr;
+        realtimeEvents.unshift({{
+          key, type: sd.type, fxId, pid: Number(pidStr), ptsUnit: sd.ptsFn(pos) * diff,
+          isBonusOrCs: false, isNew: true, time: nowStr,
+          title: `${{sd.label}} — ${{pName}}${{diff > 1 ? ` (x${{diff}})` : ''}}`,
+          meta: `${{nowStr}} • ${{scoreTxt}}${{minTxt}}`,
+        }});
+      }}
+    }});
+
+    if (pos <= 3 && ns[1] > 0 && ns[5] > os[5]) {{
+      const lostCs = (os[5] === 0 && ns[5] > 0);
+      const ptsLoss = lostCs ? (pos <= 2 ? -4 : -1) : (pos <= 2 && Math.floor(ns[5]/2) > Math.floor(os[5]/2) ? -1 : 0);
+      if (ptsLoss < 0) {{
+        const key = `cs_${{fxId}}_${{pidStr}}_${{ns[5]}}`;
+        eventTimeCache[key] = nowStr;
+        realtimeEvents.unshift({{
+          key, type: 'lost_cs', fxId, pid: Number(pidStr), ptsUnit: ptsLoss,
+          isBonusOrCs: true, isNew: true, time: nowStr,
+          title: `${{lostCs ? 'Mất Clean Sheet' : 'Thủng lưới'}} — ${{pName}}`,
+          meta: `${{nowStr}} • ${{scoreTxt}}${{minTxt}}`,
+        }});
+      }}
+    }}
+
+    const oldBon = (os[10] || 0) + (oldCtx.provBonus[Number(pidStr)] || 0);
+    const newBon = (ns[10] || 0) + (newCtx.provBonus[Number(pidStr)] || 0);
+    if (newBon !== oldBon && newBon > 0) {{
+      const key = `bon_${{fxId}}_${{pidStr}}_${{newBon}}`;
+      realtimeEvents.unshift({{
+        key, type: 'bonus', fxId, pid: Number(pidStr), ptsUnit: newBon - oldBon,
+        isBonusOrCs: true, isNew: true, time: nowStr,
+        title: `Bonus tạm tính (+${{newBon}}) — ${{pName}}`,
+        meta: `${{nowStr}} • ${{scoreTxt}}${{minTxt}}`,
+      }});
+    }}
+  }});
+
+  if (realtimeEvents.length > 80) realtimeEvents = realtimeEvents.slice(0, 80);
+  try {{ localStorage.setItem(STORAGE_EVT_TIME_KEY, JSON.stringify(eventTimeCache)); }} catch (e) {{}}
+}}
+
+async function pollLiveNow(manual = false) {{
+  if (isPolling) return;
+  if (!DATA.worker_url) {{
+    if (manual) window.location.reload();
+    return;
+  }}
+  if (!manual && (currentGwFinished || document.visibilityState !== 'visible' || !isWithinMatchWindow())) {{
+    updateLiveStatusIndicator();
+    return;
+  }}
+
+  isPolling = true;
+  const btn = document.getElementById('manualRefreshBtn');
+  if (btn) {{ btn.disabled = true; btn.textContent = '⏳ Đang tải...'; }}
+
+  try {{
+    const [fxRes, lvRes] = await Promise.all([
+      fetch(`${{DATA.worker_url}}/fixtures?event=${{DATA.gw}}`, {{ cache: 'no-store' }}),
+      fetch(`${{DATA.worker_url}}/live?event=${{DATA.gw}}`, {{ cache: 'no-store' }}),
+    ]);
+    if (fxRes.ok && lvRes.ok) {{
+      const [rawFx, rawLv] = await Promise.all([fxRes.json(), lvRes.json()]);
+      const nextFxs = normalizeWorkerFixtures(rawFx);
+      const nextLive = normalizeWorkerLive(rawLv);
+      const oldCtx = buildLiveContext(currentFixtures, currentLive);
+      const newCtx = buildLiveContext(nextFxs, nextLive);
+
+      detectRealtimeDiffs(currentFixtures, nextFxs, currentLive, nextLive, oldCtx, newCtx);
+
+      currentFixtures = nextFxs;
+      currentLive = nextLive;
+      recomputeAllTeams();
+      document.getElementById('lastUpdatedTxt').textContent = `${{nowClockStr()}} (Live)`;
+      renderAll();
+    }}
+  }} catch (e) {{
+    console.warn('Worker live poll failed:', e);
+  }} finally {{
+    isPolling = false;
+    if (btn) {{ btn.disabled = false; btn.textContent = '🔄 Làm mới ngay'; }}
+    updateLiveStatusIndicator();
+  }}
+}}
+
+/* ================= EVENTS FEED BUILDER & MATCHUP IMPACT ================= */
+function buildAllFeedEvents(activeVnLineup, activeOppLineup) {{
+  const ctx = buildLiveContext(currentFixtures, currentLive);
+  const derived = [];
+  const seenKeys = new Set(realtimeEvents.map(e => e.key));
+
+  const startedFxs = [...currentFixtures].filter(f => f.st).sort((a, b) => (b.ko || 0) - (a.ko || 0));
+
+  const statMap = {{
+    goals_scored: {{ type: 'goal', label: 'BÀN THẮNG', ptsFn: pos => (pos <= 2 ? 6 : (pos === 3 ? 5 : 4)) }},
+    assists: {{ type: 'assist', label: 'KIẾN TẠO', ptsFn: () => 3 }},
+    own_goals: {{ type: 'own_goal', label: 'PHẢN LƯỚI', ptsFn: () => -2 }},
+    penalties_saved: {{ type: 'pen_save', label: 'CẢN PENALTY', ptsFn: () => 5 }},
+    penalties_missed: {{ type: 'pen_miss', label: 'HỎNG PENALTY', ptsFn: () => -2 }},
+    red_cards: {{ type: 'red', label: 'THẺ ĐỎ', ptsFn: () => -3 }},
+  }};
+
+  startedFxs.forEach(fx => {{
+    const hc = DATA.clubs[String(fx.h)]?.s || 'HOM';
+    const ac = DATA.clubs[String(fx.a)]?.s || 'AWY';
+    const stTxt = (fx.fp || fx.fin) ? 'FT' : (fx.min ? `${{fx.min}}'` : 'LIVE');
+    const scoreTxt = `${{hc}} ${{fx.hs ?? 0}}-${{fx.as ?? 0}} ${{ac}} • ${{stTxt}}`;
+
+    (fx.stats || []).forEach(s => {{
+      const cfg = statMap[s.i];
+      if (!cfg) return;
+      [...s.h, ...s.a].forEach(([pid, val]) => {{
+        const pmeta = DATA.players[String(pid)];
+        if (!pmeta || val <= 0) return;
+        const [pName, pos] = pmeta;
+        const key = `${{cfg.type}}_${{fx.id}}_${{pid}}_${{val}}`;
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
+        const cachedTime = eventTimeCache[key];
+        derived.push({{
+          key, type: cfg.type, fxId: fx.id, pid, ptsUnit: cfg.ptsFn(pos) * val,
+          isBonusOrCs: false, isNew: false,
+          time: cachedTime || stTxt,
+          title: `${{cfg.label}} — ${{pName}}${{val > 1 ? ` (x${{val}})` : ''}}`,
+          meta: `${{cachedTime ? cachedTime + ' • ' : ''}}${{scoreTxt}}`,
+        }});
+      }});
+    }});
+
+    const bonMap = {{}};
+    const offBon = (fx.stats || []).find(s => s.i === 'bonus');
+    if (offBon && (offBon.h.length || offBon.a.length)) {{
+      [...offBon.h, ...offBon.a].forEach(([pid, val]) => {{ bonMap[pid] = val; }});
+    }} else {{
+      Object.entries(ctx.provBonus).forEach(([pidStr, val]) => {{
+        const pmeta = DATA.players[pidStr];
+        if (pmeta && (pmeta[2] === fx.h || pmeta[2] === fx.a)) bonMap[Number(pidStr)] = val;
+      }});
+    }}
+    Object.entries(bonMap).sort((a, b) => b[1] - a[1]).forEach(([pidStr, val]) => {{
+      const pid = Number(pidStr);
+      const pmeta = DATA.players[pidStr];
+      if (!pmeta) return;
+      const key = `bon_${{fx.id}}_${{pid}}_${{val}}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      derived.push({{
+        key, type: 'bonus', fxId: fx.id, pid, ptsUnit: val,
+        isBonusOrCs: true, isNew: false, time: stTxt,
+        title: `Bonus (+${{val}}) — ${{pmeta[0]}}`,
+        meta: `${{scoreTxt}}`,
+      }});
+    }});
+  }});
+
+  const allEvents = [...realtimeEvents, ...derived];
+
+  return allEvents.map(ev => {{
+    if (!ev.pid || !ev.ptsUnit) {{
+      return {{ ...ev, impacts: [], netSwing: 0, hasImpact: ev.type === 'score' }};
+    }}
+    const impacts = [];
+    let netSwing = 0;
+    computedMatches.forEach((m, idx) => {{
+      const vn = activeVnLineup[idx];
+      const opp = activeOppLineup[idx];
+      const pA = (vn.lineup || []).find(p => p.id === ev.pid);
+      const pB = (opp.lineup || []).find(p => p.id === ev.pid);
+      const multDiff = (pA ? pA.mult : 0) - (pB ? pB.mult : 0);
+      if (multDiff !== 0) {{
+        const ptsDelta = multDiff * ev.ptsUnit;
+        netSwing += ptsDelta;
+        const isCap = (pA && pA.mult > 1) || (pB && pB.mult > 1);
+        impacts.push({{
+          matchNo: m.no,
+          ptsDelta,
+          label: `#${{m.no}} ${{ptsDelta > 0 ? 'VN +' + ptsDelta : 'ĐT +' + (-ptsDelta)}}đ${{isCap ? ' (C)' : ''}}`,
+        }});
+      }}
+    }});
+    return {{ ...ev, impacts, netSwing, hasImpact: impacts.length > 0 }};
+  }});
+}}
+
+function renderFeedGameOptions() {{
+  const sel = document.getElementById('feedGameFilter');
+  if (!sel) return;
+  const prev = sel.value || 'all';
+  const opts = ['<option value="all">Tất cả trận đấu</option>'];
+  const fxs = [...currentFixtures].sort((a, b) => (a.ko || 0) - (b.ko || 0));
+  fxs.forEach(fx => {{
+    const hc = DATA.clubs[String(fx.h)]?.s || 'HOM';
+    const ac = DATA.clubs[String(fx.a)]?.s || 'AWY';
+    const sc = fx.st ? ` (${{fx.hs ?? 0}}-${{fx.as ?? 0}})` : ' (Chưa đá)';
+    opts.push(`<option value="${{fx.id}}">${{hc}} vs ${{ac}}${{sc}}</option>`);
+  }});
+  sel.innerHTML = opts.join('');
+  sel.value = opts.some(o => o.includes(`value="${{prev}}"`)) ? prev : 'all';
+}}
+
+function renderEventsFeed() {{
+  const listEl = document.getElementById('feedList');
+  if (!listEl) return;
+  const gameFilter = document.getElementById('feedGameFilter')?.value || 'all';
+  const impactOnly = document.getElementById('feedImpactOnly')?.checked ?? true;
+  const showBonus = document.getElementById('feedShowBonus')?.checked ?? false;
+
+  const activeVn = computedMatches.map((m, idx) => vnSubChoices[idx] ? computedVnSubs.find(s => s.id === Number(vnSubChoices[idx])) : m.vn);
+  const activeOpp = computedMatches.map((m, idx) => oppSubChoices[idx] ? computedOppSubs.find(s => s.id === Number(oppSubChoices[idx])) : m.opp);
+
+  const events = buildAllFeedEvents(activeVn, activeOpp).filter(ev => {{
+    if (gameFilter !== 'all' && String(ev.fxId) !== String(gameFilter)) return false;
+    if (!showBonus && ev.isBonusOrCs) return false;
+    if (impactOnly && !ev.hasImpact) return false;
+    return true;
+  }});
+
+  if (!events.length) {{
+    listEl.innerHTML = '<div class="rem" style="padding:12px 4px;">Chưa có sự kiện nào khớp bộ lọc hiện tại.</div>';
+    return;
+  }}
+
+  const iconCfg = {{
+    goal: ['⚽', 'fi-goal'],
+    assist: ['A', 'fi-assist'],
+    red: ['🟥', 'fi-red'],
+    own_goal: ['OG', 'fi-red'],
+    pen_save: ['🧤', 'fi-pen'],
+    pen_miss: ['✕', 'fi-red'],
+    lost_cs: ['CS', 'fi-red'],
+    bonus: ['⭐', 'fi-bonus'],
+    score: ['🔔', 'fi-score'],
+  }};
+
+  listEl.innerHTML = events.map(ev => {{
+    const [ic, icCls] = iconCfg[ev.type] || ['•', 'fi-score'];
+    const posCnt = ev.impacts.filter(x => x.ptsDelta > 0).length;
+    const negCnt = ev.impacts.filter(x => x.ptsDelta < 0).length;
+    const borderCls = (posCnt > 0 && negCnt > 0) ? 'impact-mix' : (posCnt > 0 ? 'impact-pos' : (negCnt > 0 ? 'impact-neg' : ''));
+    const impHtml = ev.impacts.length
+      ? ev.impacts.map(x => `<span class="imp-tag ${{x.ptsDelta > 0 ? 'imp-vn' : 'imp-opp'}}">${{x.label}}</span>`).join('')
+      : '<span class="imp-tag imp-neu">Không lệch cặp nào</span>';
+
+    return `
+      <div class="feed-item ${{borderCls}} ${{ev.isNew ? 'is-new' : ''}}">
+        <div class="feed-left">
+          <div class="feed-icon ${{icCls}}">${{ic}}</div>
+          <div>
+            <div class="feed-title">${{ev.title}}</div>
+            <div class="feed-meta">${{ev.meta}}</div>
+          </div>
+        </div>
+        <div class="feed-impacts">${{impHtml}}</div>
+      </div>`;
+  }}).join('');
+}}
+
+/* ================= THAY NGƯỜI HAI CHIỀU & LƯU TRỮ ================= */
 function matchNoToIdx(matchNoStr) {{
   return DATA.matches.findIndex(m => String(m.no) === String(matchNoStr));
 }}
@@ -998,9 +1456,7 @@ function parsePairParam(str, validList) {{
   str.split(',').forEach(pair => {{
     const [mNo, sId] = pair.split(':');
     const idx = matchNoToIdx(mNo);
-    if (idx >= 0 && validList.some(s => String(s.id) === String(sId))) {{
-      res[idx] = String(sId);
-    }}
+    if (idx >= 0 && validList.some(s => String(s.id) === String(sId))) res[idx] = String(sId);
   }});
   return res;
 }}
@@ -1010,9 +1466,7 @@ function mapToChoiceObj(rawMap, validList) {{
   if (!rawMap) return res;
   Object.entries(rawMap).forEach(([mNo, sId]) => {{
     const idx = matchNoToIdx(mNo);
-    if (idx >= 0 && validList.some(s => String(s.id) === String(sId))) {{
-      res[idx] = String(sId);
-    }}
+    if (idx >= 0 && validList.some(s => String(s.id) === String(sId))) res[idx] = String(sId);
   }});
   return res;
 }}
@@ -1042,7 +1496,7 @@ function initSubstitutions() {{
   }}
 
   try {{
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    const saved = JSON.parse(localStorage.getItem(STORAGE_SUBS_KEY) || 'null');
     if (saved) {{
       vnSubChoices = mapToChoiceObj(saved.vn_subs, DATA.vn_subs);
       oppSubChoices = mapToChoiceObj(saved.opp_subs, DATA.opp_subs);
@@ -1080,14 +1534,14 @@ function confirmSubstitutions() {{
   const vnMap = choicesToMatchNoMap(vnSubChoices);
   const oppMap = choicesToMatchNoMap(oppSubChoices);
   if (!Object.keys(vnMap).length && !Object.keys(oppMap).length) {{
-    alert('Bạn chưa chọn đội dự bị nào (của VN hoặc Đối thủ).');
+    alert('Bạn chưa chọn đội dự bị nào.');
     return;
   }}
   isConfirmed = true;
   editFinalSubs = false;
   confirmedSource = 'local';
   try {{
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({{ gw: DATA.gw, vn_subs: vnMap, opp_subs: oppMap, savedAt: new Date().toISOString() }}));
+    localStorage.setItem(STORAGE_SUBS_KEY, JSON.stringify({{ gw: DATA.gw, vn_subs: vnMap, opp_subs: oppMap }}));
   }} catch (e) {{}}
   syncUrlWithSubs(true);
   renderAll();
@@ -1096,8 +1550,8 @@ function confirmSubstitutions() {{
 function unlockSubstitutions() {{
   isConfirmed = false;
   confirmedSource = '';
-  if (DATA.gw_finished) editFinalSubs = true;
-  try {{ localStorage.removeItem(STORAGE_KEY); }} catch (e) {{}}
+  if (currentGwFinished) editFinalSubs = true;
+  try {{ localStorage.removeItem(STORAGE_SUBS_KEY); }} catch (e) {{}}
   syncUrlWithSubs(false);
   renderAll();
 }}
@@ -1115,20 +1569,15 @@ function saveSubsToGitHub() {{
   const fileName = `subs_gw${{DATA.gw}}.json`;
   const repo = DATA.github_repo || 'DucLMN/vn-fpl-live';
   const branch = DATA.github_branch || 'main';
-
-  if (navigator.clipboard) {{
-    navigator.clipboard.writeText(jsonText).catch(() => {{}});
-  }}
-
+  if (navigator.clipboard) navigator.clipboard.writeText(jsonText).catch(() => {{}});
   if (DATA.has_server_subs_file) {{
-    alert(`File matchups/${{fileName}} đã tồn tại trên GitHub.\nNội dung JSON 2 chiều mới đã được copy sẵn vào bộ nhớ tạm:\n\n${{jsonText}}\n\nTrình duyệt sẽ mở trang chỉnh sửa trên GitHub — bạn chỉ cần dán đè (Ctrl+A, Ctrl+V) rồi bấm "Commit changes".`);
     window.open(`https://github.com/${{repo}}/edit/${{branch}}/matchups/${{fileName}}`, '_blank');
   }} else {{
-    const url = `https://github.com/${{repo}}/new/${{branch}}/matchups?filename=${{encodeURIComponent(fileName)}}&value=${{encodeURIComponent(jsonText)}}`;
-    window.open(url, '_blank');
+    window.open(`https://github.com/${{repo}}/new/${{branch}}/matchups?filename=${{encodeURIComponent(fileName)}}&value=${{encodeURIComponent(jsonText)}}`, '_blank');
   }}
 }}
 
+/* ================= XÁC SUẤT THẮNG & TỐI ƯU THAY NGƯỜI ================= */
 function erf(x) {{
   const sign = x >= 0 ? 1 : -1;
   x = Math.abs(x);
@@ -1176,12 +1625,12 @@ function calcMatchProbs(teamA, teamB) {{
 }}
 
 function analyzeOppAmbush(activeVnLineup, activeOppLineup, usedOppChoices) {{
-  const nM = DATA.matches.length;
+  const nM = computedMatches.length;
   const usedOppSubIds = new Set(Object.values(usedOppChoices).filter(Boolean).map(String));
   const usedOppMatchIdxs = new Set(Object.keys(usedOppChoices).filter(k => usedOppChoices[k]).map(Number));
   const remOppQuota = Math.max(0, DATA.max_opp_subs - usedOppMatchIdxs.size);
 
-  const availOppSubs = DATA.opp_subs
+  const availOppSubs = computedOppSubs
     .map((s, origIdx) => ({{ sub: s, origIdx }}))
     .filter(x => !usedOppSubIds.has(String(x.sub.id)));
 
@@ -1189,20 +1638,16 @@ function analyzeOppAmbush(activeVnLineup, activeOppLineup, usedOppChoices) {{
   const dropMat = Array.from({{ length: nM }}, () => Array(availOppSubs.length).fill(0));
 
   for (let i = 0; i < nM; i++) {{
-    const vn = activeVnLineup[i];
-    const opp = activeOppLineup[i];
+    const vn = activeVnLineup[i], opp = activeOppLineup[i];
     const base = calcMatchProbs(vn, opp);
     let worst = {{ drop: 0, sub: null, newPw: base.pw, newEv: base.ev, alreadySubbed: usedOppMatchIdxs.has(i) }};
-
     if (remOppQuota > 0 && !usedOppMatchIdxs.has(i)) {{
       for (let j = 0; j < availOppSubs.length; j++) {{
         const osub = availOppSubs[j].sub;
         const after = calcMatchProbs(vn, osub);
         const drop = Math.max(0, base.ev - after.ev);
         dropMat[i][j] = drop;
-        if (drop > worst.drop) {{
-          worst = {{ drop, sub: osub, newPw: after.pw, newEv: after.ev, newMargin: after.projMargin, alreadySubbed: false }};
-        }}
+        if (drop > worst.drop) worst = {{ drop, sub: osub, newPw: after.pw, newEv: after.ev, alreadySubbed: false }};
       }}
     }}
     perMatchThreat.push(worst);
@@ -1215,10 +1660,7 @@ function analyzeOppAmbush(activeVnLineup, activeOppLineup, usedOppChoices) {{
   if (remOppQuota >= 1 && availOppSubs.length >= 1) {{
     for (const i of eligM) {{
       for (let j = 0; j < availOppSubs.length; j++) {{
-        if (dropMat[i][j] > bestDrop) {{
-          bestDrop = dropMat[i][j];
-          bestMoves = [[i, availOppSubs[j].origIdx]];
-        }}
+        if (dropMat[i][j] > bestDrop) {{ bestDrop = dropMat[i][j]; bestMoves = [[i, availOppSubs[j].origIdx]]; }}
       }}
     }}
   }}
@@ -1230,34 +1672,25 @@ function analyzeOppAmbush(activeVnLineup, activeOppLineup, usedOppChoices) {{
           for (let j2 = 0; j2 < availOppSubs.length; j2++) {{
             if (j1 === j2) continue;
             const d = dropMat[i1][j1] + dropMat[i2][j2];
-            if (d > bestDrop) {{
-              bestDrop = d;
-              bestMoves = [[i1, availOppSubs[j1].origIdx], [i2, availOppSubs[j2].origIdx]];
-            }}
+            if (d > bestDrop) {{ bestDrop = d; bestMoves = [[i1, availOppSubs[j1].origIdx], [i2, availOppSubs[j2].origIdx]]; }}
           }}
         }}
       }}
     }}
   }}
-
   return {{ perMatchThreat, bestDrop, bestMoves, remOppQuota }};
 }}
 
 function computeDynamicTopPlans(activeOppLineup) {{
-  const nM = DATA.matches.length;
-  const nS = DATA.vn_subs.length;
-  const baseVnLineup = DATA.matches.map(m => m.vn);
-
+  const nM = computedMatches.length, nS = computedVnSubs.length;
+  const baseVnLineup = computedMatches.map(m => m.vn);
   const baseEv = [];
   const subEv = Array.from({{ length: nM }}, () => Array(nS).fill(0));
   for (let i = 0; i < nM; i++) {{
     baseEv.push(calcMatchProbs(baseVnLineup[i], activeOppLineup[i]).ev);
-    for (let s = 0; s < nS; s++) {{
-      subEv[i][s] = calcMatchProbs(DATA.vn_subs[s], activeOppLineup[i]).ev;
-    }}
+    for (let s = 0; s < nS; s++) subEv[i][s] = calcMatchProbs(computedVnSubs[s], activeOppLineup[i]).ev;
   }}
   const baseTotal = baseEv.reduce((a, b) => a + b, 0);
-
   const candidates = [];
   if (DATA.max_vn_subs >= 1) {{
     for (let i = 0; i < nM; i++) {{
@@ -1280,52 +1713,63 @@ function computeDynamicTopPlans(activeOppLineup) {{
       }}
     }}
   }}
-
   candidates.sort((a, b) => b.gain - a.gain);
-
   return candidates.slice(0, 5).map(c => {{
     const testVn = [...baseVnLineup];
     const moves = c.pairs.map(([mi, si]) => {{
-      testVn[mi] = DATA.vn_subs[si];
+      testVn[mi] = computedVnSubs[si];
       return {{
-        matchIdx: mi,
-        matchNo: DATA.matches[mi].no,
-        outMgr: baseVnLineup[mi].mgr,
-        inSubId: DATA.vn_subs[si].id,
-        inMgr: DATA.vn_subs[si].mgr,
-        evBefore: baseEv[mi],
-        evAfter: subEv[mi][si],
+        matchIdx: mi, matchNo: computedMatches[mi].no,
+        outMgr: baseVnLineup[mi].mgr, inSubId: computedVnSubs[si].id, inMgr: computedVnSubs[si].mgr,
+        evBefore: baseEv[mi], evAfter: subEv[mi][si],
       }};
     }});
     const oppCounter = analyzeOppAmbush(testVn, activeOppLineup, oppSubChoices);
     return {{
-      gain: c.gain,
-      newTotalEv: c.newTot,
+      gain: c.gain, newTotalEv: c.newTot,
       afterOppCounterEv: c.newTot - oppCounter.bestDrop,
-      oppMaxDrop: oppCounter.bestDrop,
-      remOppQuota: oppCounter.remOppQuota,
-      moves,
+      oppMaxDrop: oppCounter.bestDrop, remOppQuota: oppCounter.remOppQuota, moves,
     }};
   }});
 }}
 
-/* ===== RIVALS CARD RENDERER ===== */
-function playerImgUrl(code) {{
-  return `https://resources.premierleague.com/premierleague/photos/players/110x140/p${{code}}.png`;
+/* ================= HIỂN THỊ CẦU THỦ CÒN LẠI & RIVALS CARD ================= */
+function countLiveStatus(rem) {{
+  const now = Date.now();
+  let inPlay = 0, toPlay = 0, hasCap = false;
+  (rem || []).forEach(p => {{
+    let st = p.status;
+    if (st === 'to_play' && p.ko > 0 && now >= p.ko && now <= p.ko + 125 * 60 * 1000) st = 'in_play';
+    if (st === 'in_play') {{ inPlay++; if (p.mult > 1) hasCap = true; }}
+    else if (st === 'to_play') {{ toPlay++; if (p.mult > 1) hasCap = true; }}
+  }});
+  return {{ inPlay, toPlay, total: inPlay + toPlay, hasCap }};
 }}
-function badgeImgUrl(code) {{
-  return `https://resources.premierleague.com/premierleague/badges/70/t${{code}}.png`;
+
+function fmtRemCount(rem) {{
+  const c = countLiveStatus(rem);
+  if (c.total === 0) return 'Hết';
+  const parts = [];
+  if (c.inPlay > 0) parts.push(`<span style="color:#4ade80;"><b>${{c.inPlay}}</b> đang đá</span>`);
+  if (c.toPlay > 0) parts.push(`<b>${{c.toPlay}}</b> sắp đá`);
+  return `${{parts.join(' • ')}}${{c.hasCap ? ' <span style="color:#facc15;">(+C)</span>' : ''}}`;
 }}
+
+function fmtRem(rem) {{
+  return rem.map(p => `${{p.name}}${{p.mult > 1 ? '(C'+(p.mult===3?'3':'')+')' : ''}}${{p.status==='in_play' ? '*' : ''}} [${{(p.xp*p.mult).toFixed(1)}}]`).join(', ') || 'Hết';
+}}
+
+function playerImgUrl(code) {{ return `https://resources.premierleague.com/premierleague/photos/players/110x140/p${{code}}.png`; }}
+function badgeImgUrl(code) {{ return `https://resources.premierleague.com/premierleague/badges/70/t${{code}}.png`; }}
 const FALLBACK_AVATAR = "https://resources.premierleague.com/premierleague/photos/players/110x140/Photo-Missing.png";
 
 function renderPlayerItem(p, isRival) {{
   const capBadge = p.mult > 1 ? `<span class="rv-cap-tag">${{p.mult}}x (C)</span>` : '';
   let stBadge = '';
-  if (!DATA.gw_finished) {{
-    if (p.status === 'to_play') stBadge = `<span class="rv-st-rem">Chưa đá • +${{(p.xp * p.mult).toFixed(1)}} xPts</span>`;
+  if (!currentGwFinished) {{
+    if (p.status === 'to_play') stBadge = `<span class="rv-st-rem">Sắp đá • +${{(p.xp * p.mult).toFixed(1)}} xPts</span>`;
     else if (p.status === 'in_play') stBadge = `<span class="rv-st-live">Đang đá* • +${{(p.xp * p.mult).toFixed(1)}}</span>`;
   }}
-
   return `
     <div class="rv-player-row">
       <div class="rv-p-left">
@@ -1344,15 +1788,13 @@ function renderPlayerItem(p, isRival) {{
       </div>
       <div class="rv-p-pts ${{isRival ? 'rival' : ''}}">
         <div>${{p.pts}} pts</div>
-        ${{(!DATA.gw_finished && p.status !== 'finished') ? `<div class="rv-p-xp">xPts: ${{(p.xp * p.mult).toFixed(1)}}</div>` : ''}}
+        ${{(!currentGwFinished && p.status !== 'finished') ? `<div class="rv-p-xp">xPts: ${{(p.xp * p.mult).toFixed(1)}}</div>` : ''}}
       </div>
     </div>`;
 }}
 
 function renderCapBox(cap, label, isRival) {{
-  if (!cap) {{
-    return `<div class="rv-cap-card ${{isRival ? 'rival' : ''}}"><span class="rv-sec-sub">Chưa có dữ liệu Captain</span></div>`;
-  }}
+  if (!cap) return `<div class="rv-cap-card ${{isRival ? 'rival' : ''}}"><span class="rv-sec-sub">Chưa có dữ liệu Captain</span></div>`;
   return `
     <div class="rv-cap-card ${{isRival ? 'rival' : ''}}">
       <div class="rv-p-left">
@@ -1365,19 +1807,19 @@ function renderCapBox(cap, label, isRival) {{
             ${{label}} <span class="rv-cap-tag">${{cap.mult}}x</span>
           </div>
           <div class="rv-p-name" style="font-size:15px;">${{cap.name}}</div>
-          <div class="rv-p-meta">${{cap.club}} • £${{cap.cost.toFixed(1)}}m ${{(!DATA.gw_finished && cap.status !== 'finished') ? `• +${{(cap.xp * cap.mult).toFixed(1)}} xPts` : ''}}</div>
+          <div class="rv-p-meta">${{cap.club}} • £${{cap.cost.toFixed(1)}}m ${{(!currentGwFinished && cap.status !== 'finished') ? `• +${{(cap.xp * cap.mult).toFixed(1)}} xPts` : ''}}</div>
         </div>
       </div>
       <div class="rv-p-pts ${{isRival ? 'rival' : ''}}" style="font-size:18px;">${{cap.pts}} pts</div>
     </div>`;
 }}
 
-function buildRivalsCardHtml(matchIdx, isPinned) {{
-  const m = DATA.matches[matchIdx];
+function buildRivalsCardHtml(matchIdx) {{
+  const m = computedMatches[matchIdx];
   const chosenVnId = vnSubChoices[matchIdx];
   const chosenOppId = oppSubChoices[matchIdx];
-  const vn = chosenVnId ? DATA.vn_subs.find(s => s.id === Number(chosenVnId)) : m.vn;
-  const opp = chosenOppId ? DATA.opp_subs.find(s => s.id === Number(chosenOppId)) : m.opp;
+  const vn = chosenVnId ? computedVnSubs.find(s => s.id === Number(chosenVnId)) : m.vn;
+  const opp = chosenOppId ? computedOppSubs.find(s => s.id === Number(chosenOppId)) : m.opp;
   const pr = calcMatchProbs(vn, opp);
 
   const delta = vn.net - opp.net;
@@ -1401,47 +1843,34 @@ function buildRivalsCardHtml(matchIdx, isPinned) {{
   const oppUrl = `https://fantasy.premierleague.com/entry/${{opp.id}}/event/${{DATA.gw}}`;
 
   const tags = [];
-  if (chosenVnId) tags.push(`<span style="color:#059669;font-weight:700;">VN thay: ${{vn.mgr}} (ra ${{m.vn.mgr}})</span>`);
-  if (chosenOppId) tags.push(`<span style="color:#9333ea;font-weight:700;">ĐT thay: ${{opp.mgr}} (ra ${{m.opp.mgr}})</span>`);
+  if (chosenVnId) tags.push(`<span style="color:#059669;font-weight:700;">VN thay: ${{vn.mgr}}</span>`);
+  if (chosenOppId) tags.push(`<span style="color:#9333ea;font-weight:700;">ĐT thay: ${{opp.mgr}}</span>`);
 
-  const topMeta = DATA.gw_finished
-    ? `• Kết quả chung cuộc: <b>${{vn.net}} – ${{opp.net}}</b> (${{delta > 0 ? 'VN Thắng' : (delta < 0 ? 'Đối thủ Thắng' : 'Hòa')}})`
-    : `• Dự kiến: <b>${{vn.proj_net.toFixed(1)}} – ${{opp.proj_net.toFixed(1)}}</b> (Cửa thắng VN: <b>${{Math.round(pr.pw*100)}}%</b>)`;
+  const topMeta = currentGwFinished
+    ? `• Chung cuộc: <b>${{vn.net}} – ${{opp.net}}</b>`
+    : `• Dự kiến: <b>${{vn.proj_net.toFixed(1)}} – ${{opp.proj_net.toFixed(1)}}</b> (VN thắng: <b>${{Math.round(pr.pw*100)}}%</b>)`;
 
   return `
     <div class="rv-topbar">
-      <div class="rv-topbar-hint">
-        <b>Cặp #${{m.no}}</b> ${{tags.length ? '• ' + tags.join(' • ') : ''}} ${{topMeta}}
-      </div>
+      <div class="rv-topbar-hint"><b>Cặp #${{m.no}}</b> ${{tags.length ? '• ' + tags.join(' • ') : ''}} ${{topMeta}}</div>
       <button class="rv-close-btn" onclick="closeRivalsModal()">✕ Đóng</button>
     </div>
-
     <div class="rv-head-grid">
       <div class="rv-team-card">
         <div class="rv-label">VIETNAM TEAM ${{chosenVnId ? '• SUB IN' : ''}} ${{vn.chip ? `• ${{vn.chip.toUpperCase()}}` : ''}}</div>
-        <div class="rv-team-title">
-          <span>${{vn.team || vn.mgr}}</span>
-          <a class="rv-team-link" href="${{vnUrl}}" target="_blank" title="Mở trên FPL chính thức">↗</a>
-        </div>
+        <div class="rv-team-title"><span>${{vn.team || vn.mgr}}</span><a class="rv-team-link" href="${{vnUrl}}" target="_blank">↗</a></div>
         <div class="rv-mgr-sub">${{vn.mgr}} (ID: ${{vn.id}})${{vn.hits ? ` • Hits: -${{vn.hits}}` : ''}}</div>
         <div class="rv-score-row">
           <div>
             <div class="rv-pts-label">GW ${{DATA.gw}} POINTS (NET)</div>
-            <div>
-              <span class="rv-pts-num">${{vn.net}}</span>
-              <span class="rv-delta-pill ${{deltaCls}}">${{deltaTxt}}</span>
-            </div>
+            <div><span class="rv-pts-num">${{vn.net}}</span><span class="rv-delta-pill ${{deltaCls}}">${{deltaTxt}}</span></div>
           </div>
           <div class="rv-ovr-pill">Overall: <b>${{vn.overall || '—'}}</b></div>
         </div>
       </div>
-
       <div class="rv-team-card rival">
         <div class="rv-label">RIVAL TEAM ${{chosenOppId ? '• SUB IN' : ''}} ${{opp.chip ? `• ${{opp.chip.toUpperCase()}}` : ''}}</div>
-        <div class="rv-team-title">
-          <a class="rv-team-link" href="${{oppUrl}}" target="_blank" title="Mở trên FPL chính thức">↗</a>
-          <span>${{opp.team || opp.mgr}}</span>
-        </div>
+        <div class="rv-team-title"><a class="rv-team-link" href="${{oppUrl}}" target="_blank">↗</a><span>${{opp.team || opp.mgr}}</span></div>
         <div class="rv-mgr-sub">${{opp.mgr}} (ID: ${{opp.id}})${{opp.hits ? ` • Hits: -${{opp.hits}}` : ''}}</div>
         <div class="rv-score-row">
           <div>
@@ -1452,144 +1881,92 @@ function buildRivalsCardHtml(matchIdx, isPinned) {{
         </div>
       </div>
     </div>
-
     <div class="rv-share-wrap">
       <div class="rv-share-meta">
         <span class="rv-share-left">● ${{shareL}}% share</span>
         <span class="rv-shared-pill">${{sharedCount}} / ${{totalStarters}} starters shared</span>
         <span class="rv-share-right">${{shareR}}% share ●</span>
       </div>
-      <div class="rv-share-bar">
-        <div class="rv-share-fill-l" style="width:${{shareL}}%"></div>
-        <div class="rv-share-fill-r"></div>
-      </div>
+      <div class="rv-share-bar"><div class="rv-share-fill-l" style="width:${{shareL}}%"></div><div class="rv-share-fill-r"></div></div>
     </div>
-
-    <div class="rv-sec-head">
-      <div class="rv-sec-title">👑 Captaincy Face-off</div>
-      <div class="rv-sec-sub">Double / Triple Points Multiplier</div>
-    </div>
-    <div class="rv-cap-grid">
-      ${{renderCapBox(vn.cap_info, 'VN CAPTAIN', false)}}
-      ${{renderCapBox(opp.cap_info, 'RIVAL CAPTAIN', true)}}
-    </div>
-
+    <div class="rv-sec-head"><div class="rv-sec-title">👑 Captaincy Face-off</div><div class="rv-sec-sub">Double / Triple Points Multiplier</div></div>
+    <div class="rv-cap-grid">${{renderCapBox(vn.cap_info, 'VN CAPTAIN', false)}}${{renderCapBox(opp.cap_info, 'RIVAL CAPTAIN', true)}}</div>
     <div class="rv-diff-grid">
       <div class="rv-diff-col">
-        <div class="rv-diff-header vn">
-          <span>🛡️ VN Starting Differentials (${{vnDiffs.length}})</span>
-          <span class="rv-sec-sub">Active Lineup</span>
-        </div>
-        ${{vnDiffs.length ? vnDiffs.map(p => renderPlayerItem(p, false)).join('') : '<div class="rv-sec-sub" style="padding:10px 0;">Không có cầu thủ khác biệt (trùng 100%).</div>'}}
+        <div class="rv-diff-header vn"><span>🛡️ VN Starting Differentials (${{vnDiffs.length}})</span><span class="rv-sec-sub">Active Lineup</span></div>
+        ${{vnDiffs.length ? vnDiffs.map(p => renderPlayerItem(p, false)).join('') : '<div class="rv-sec-sub" style="padding:10px 0;">Trùng 100%.</div>'}}
       </div>
       <div class="rv-diff-col">
-        <div class="rv-diff-header opp">
-          <span>🔥 Rival Starting Differentials (${{oppDiffs.length}})</span>
-          <span class="rv-sec-sub">Active Lineup</span>
-        </div>
-        ${{oppDiffs.length ? oppDiffs.map(p => renderPlayerItem(p, true)).join('') : '<div class="rv-sec-sub" style="padding:10px 0;">Không có cầu thủ khác biệt (trùng 100%).</div>'}}
+        <div class="rv-diff-header opp"><span>🔥 Rival Starting Differentials (${{oppDiffs.length}})</span><span class="rv-sec-sub">Active Lineup</span></div>
+        ${{oppDiffs.length ? oppDiffs.map(p => renderPlayerItem(p, true)).join('') : '<div class="rv-sec-sub" style="padding:10px 0;">Trùng 100%.</div>'}}
       </div>
-    </div>
-  `;
+    </div>`;
 }}
 
 function scheduleShowRivals(idx) {{
   if (rvPinned) return;
   const toggle = document.getElementById('hoverToggle');
   if (!toggle || !toggle.checked) return;
-  clearTimeout(rvHideTimer);
-  clearTimeout(rvHoverTimer);
+  clearTimeout(rvHideTimer); clearTimeout(rvHoverTimer);
   rvHoverTimer = setTimeout(() => {{
     rvCurrentIdx = idx;
     const pop = document.getElementById('rvPopover');
-    pop.innerHTML = buildRivalsCardHtml(idx, false);
+    pop.innerHTML = buildRivalsCardHtml(idx);
     pop.classList.add('open', 'hover-mode');
   }}, 240);
 }}
-
 function cancelHideRivals() {{ clearTimeout(rvHideTimer); }}
-
 function scheduleHideRivals() {{
   clearTimeout(rvHoverTimer);
   if (rvPinned) return;
   clearTimeout(rvHideTimer);
-  rvHideTimer = setTimeout(() => {{
-    if (!rvPinned) document.getElementById('rvPopover').classList.remove('open', 'hover-mode');
-  }}, 220);
+  rvHideTimer = setTimeout(() => {{ if (!rvPinned) document.getElementById('rvPopover').classList.remove('open', 'hover-mode'); }}, 220);
 }}
-
 function openRivalsModal(idx, ev) {{
   if (ev) ev.stopPropagation();
-  clearTimeout(rvHoverTimer);
-  clearTimeout(rvHideTimer);
-  rvPinned = true;
-  rvCurrentIdx = idx;
+  clearTimeout(rvHoverTimer); clearTimeout(rvHideTimer);
+  rvPinned = true; rvCurrentIdx = idx;
   const pop = document.getElementById('rvPopover');
-  pop.innerHTML = buildRivalsCardHtml(idx, true);
+  pop.innerHTML = buildRivalsCardHtml(idx);
   pop.classList.remove('hover-mode');
   pop.classList.add('open');
   document.getElementById('rvBackdrop').classList.add('pinned');
 }}
-
 function closeRivalsModal() {{
   rvPinned = false;
-  clearTimeout(rvHoverTimer);
-  clearTimeout(rvHideTimer);
+  clearTimeout(rvHoverTimer); clearTimeout(rvHideTimer);
   document.getElementById('rvPopover').classList.remove('open', 'hover-mode');
   document.getElementById('rvBackdrop').classList.remove('pinned');
 }}
+document.addEventListener('keydown', e => {{ if (e.key === 'Escape') closeRivalsModal(); }});
 
-document.addEventListener('keydown', e => {{
-  if (e.key === 'Escape') closeRivalsModal();
-}});
-
-/* ===== MAIN DASHBOARD LOGIC ===== */
-function fmtRem(rem) {{
-  return rem.map(p => `${{p.name}}${{p.mult > 1 ? '(C'+(p.mult===3?'3':'')+')' : ''}}${{p.status==='in_play' ? '*' : ''}} [${{(p.xp*p.mult).toFixed(1)}}]`).join(', ') || 'Hết';
-}}
-
+/* ================= ACTIONS & RENDER CHÍNH ================= */
 function applyPlan(planIdx) {{
   const plan = currentTopPlans[planIdx];
   if (!plan) return;
-  isConfirmed = false;
-  confirmedSource = '';
+  isConfirmed = false; confirmedSource = '';
   vnSubChoices = {{}};
   plan.moves.forEach(mv => {{ vnSubChoices[mv.matchIdx] = String(mv.inSubId); }});
   activePlanIdx = planIdx;
   renderAll();
   window.scrollTo({{ top: 0, behavior: 'smooth' }});
 }}
-
 function resetSubs() {{
-  vnSubChoices = {{}};
-  oppSubChoices = {{}};
-  isConfirmed = false;
-  confirmedSource = '';
-  activePlanIdx = null;
-  try {{ localStorage.removeItem(STORAGE_KEY); }} catch (e) {{}}
+  vnSubChoices = {{}}; oppSubChoices = {{}};
+  isConfirmed = false; confirmedSource = ''; activePlanIdx = null;
+  try {{ localStorage.removeItem(STORAGE_SUBS_KEY); }} catch (e) {{}}
   syncUrlWithSubs(false);
   renderAll();
 }}
-
-function onVnSub(idx, val) {{
-  if (val) vnSubChoices[idx] = val; else delete vnSubChoices[idx];
-  activePlanIdx = null;
-  renderAll();
-}}
-
-function onOppSub(idx, val) {{
-  if (val) oppSubChoices[idx] = val; else delete oppSubChoices[idx];
-  activePlanIdx = null;
-  renderAll();
-}}
+function onVnSub(idx, val) {{ if (val) vnSubChoices[idx] = val; else delete vnSubChoices[idx]; activePlanIdx = null; renderAll(); }}
+function onOppSub(idx, val) {{ if (val) oppSubChoices[idx] = val; else delete oppSubChoices[idx]; activePlanIdx = null; renderAll(); }}
 
 function copyReport() {{
   const st = lastRenderState;
   const activeVnSubs = Object.entries(vnSubChoices);
   const activeOppSubs = Object.entries(oppSubChoices);
-
   let lines = [];
-  if (DATA.gw_finished) {{
+  if (currentGwFinished) {{
     const outcome = st.liveW > st.liveL ? '🇻🇳 VIETNAM TEAM GIÀNH CHIẾN THẮNG!' : (st.liveW < st.liveL ? '❌ VIETNAM TEAM THUA CUỘC' : '🤝 HAI ĐỘI HÒA NHAU');
     lines = [
       `🏆 KẾT QUẢ CHUNG CUỘC FPL GW${{DATA.gw}}`,
@@ -1597,70 +1974,39 @@ function copyReport() {{
       `• Tỷ số chung cuộc: VN ${{st.liveW}} – ${{st.liveL}} Đối thủ (Hòa ${{st.liveD}})`,
       `• Tổng điểm 11 cặp: VN ${{st.vnTotalPts}} – ${{st.oppTotalPts}} Đối thủ (${{st.vnTotalPts - st.oppTotalPts >= 0 ? '+' : ''}}${{st.vnTotalPts - st.oppTotalPts}})`,
     ];
-    if (activeVnSubs.length) {{
-      lines.push(`🔄 Thay dự bị VN đã dùng:`);
-      activeVnSubs.forEach(([idx, sid]) => {{
-        const m = DATA.matches[Number(idx)], s = DATA.vn_subs.find(x => x.id === Number(sid));
-        lines.push(`  - Cặp #${{m.no}}: ${{s.mgr}} (${{s.net}}đ) thay ${{m.vn.mgr}} (${{m.vn.net}}đ)`);
-      }});
-    }}
-    if (activeOppSubs.length) {{
-      lines.push(`🟣 Thay dự bị Đối thủ đã dùng:`);
-      activeOppSubs.forEach(([idx, sid]) => {{
-        const m = DATA.matches[Number(idx)], s = DATA.opp_subs.find(x => x.id === Number(sid));
-        lines.push(`  - Cặp #${{m.no}}: ${{s.mgr}} (${{s.net}}đ) thay ${{m.opp.mgr}} (${{m.opp.net}}đ)`);
-      }});
-    }}
-    lines.push(`🔗 Xem chi tiết 11 cặp đấu: ` + window.location.href);
   }} else {{
     lines = [
-      `📊 CẬP NHẬT FPL GW${{DATA.gw}} (${{DATA.updated}})`,
+      `📊 CẬP NHẬT FPL GW${{DATA.gw}} (${{document.getElementById('lastUpdatedTxt').textContent}})`,
       `• Tỷ số hiện tại: VN ${{st.liveW}} – ${{st.liveL}} Đối thủ (Hòa ${{st.liveD}})`,
       `• Tỷ số kỳ vọng (xPts): VN ${{st.totalEv.toFixed(2)}} – ${{(11 - st.totalEv).toFixed(2)}} Đối thủ`,
     ];
-    if (activeVnSubs.length) {{
-      lines.push(isConfirmed ? `✅ THAY DỰ BỊ VN (ĐÃ CHỐT):` : `🔄 Dự bị VN đang thử:`);
-      activeVnSubs.forEach(([idx, sid]) => {{
-        const m = DATA.matches[Number(idx)], s = DATA.vn_subs.find(x => x.id === Number(sid));
-        lines.push(`  - Cặp #${{m.no}} (${{m.vn.mgr}}) -> ${{s.mgr}} (${{s.net}}->${{s.proj_net.toFixed(1)}}đ)`);
-      }});
-    }} else if (currentTopPlans.length) {{
-      const p1 = currentTopPlans[0];
-      lines.push(`💡 Gợi ý thay VN tối ưu #1 (EV -> ${{p1.newTotalEv.toFixed(2)}}, +${{p1.gain.toFixed(2)}}):`);
-      p1.moves.forEach(mv => lines.push(`  - Cặp #${{mv.matchNo}} (${{mv.outMgr}}) -> ${{mv.inMgr}}`));
-    }}
-    if (activeOppSubs.length) {{
-      lines.push(`🟣 ĐỐI THỦ THAY DỰ BỊ (${{activeOppSubs.length}}/${{DATA.max_opp_subs}}):`);
-      activeOppSubs.forEach(([idx, sid]) => {{
-        const m = DATA.matches[Number(idx)], s = DATA.opp_subs.find(x => x.id === Number(sid));
-        lines.push(`  - Cặp #${{m.no}} (${{m.opp.mgr}}) -> ${{s.mgr}} (${{s.net}}->${{s.proj_net.toFixed(1)}}đ)`);
-      }});
-    }}
-    if (st.ambush && st.ambush.bestMoves.length && st.ambush.bestDrop >= 0.15) {{
-      lines.push(`🚨 Cảnh báo đối thủ dùng ${{st.ambush.remOppQuota}} quyền thay còn lại (tối đa -${{st.ambush.bestDrop.toFixed(2)}} EV):`);
-      st.ambush.bestMoves.forEach(([mi, oi]) => {{
-        const m = DATA.matches[mi], osub = DATA.opp_subs[oi];
-        lines.push(`  - Cặp #${{m.no}}: coi chừng ${{osub.mgr}} (${{osub.net}}->${{osub.proj_net.toFixed(1)}}đ)`);
-      }});
-    }}
-    lines.push(`🔗 Xem bảng chi tiết: ` + window.location.href);
   }}
-
+  if (activeVnSubs.length) {{
+    lines.push(isConfirmed ? `✅ Thay dự bị VN:` : `🔄 Dự bị VN đang thử:`);
+    activeVnSubs.forEach(([idx, sid]) => {{
+      const m = computedMatches[Number(idx)], s = computedVnSubs.find(x => x.id === Number(sid));
+      lines.push(`  - Cặp #${{m.no}}: ${{s.mgr}} (${{s.net}}đ) thay ${{m.vn.mgr}} (${{m.vn.net}}đ)`);
+    }});
+  }}
+  if (activeOppSubs.length) {{
+    lines.push(`🟣 Thay dự bị Đối thủ:`);
+    activeOppSubs.forEach(([idx, sid]) => {{
+      const m = computedMatches[Number(idx)], s = computedOppSubs.find(x => x.id === Number(sid));
+      lines.push(`  - Cặp #${{m.no}}: ${{s.mgr}} (${{s.net}}đ) thay ${{m.opp.mgr}} (${{m.opp.net}}đ)`);
+    }});
+  }}
+  lines.push(`🔗 Xem trực tiếp: ` + window.location.href);
   navigator.clipboard.writeText(lines.join('\\n')).then(() => {{
     const btn = document.getElementById('copyBtn');
     const orig = btn.textContent;
-    btn.textContent = '✓ Đã copy! Dán vào Zalo/Messenger';
+    btn.textContent = '✓ Đã copy! Dán vào nhóm chat';
     setTimeout(() => btn.textContent = orig, 2500);
   }});
 }}
 
 function renderTopPlans(activeOppLineup) {{
   const sec = document.getElementById('topPlansSection');
-  if (DATA.gw_finished) {{
-    sec.classList.add('hidden');
-    currentTopPlans = [];
-    return;
-  }}
+  if (currentGwFinished) {{ sec.classList.add('hidden'); currentTopPlans = []; return; }}
   sec.classList.remove('hidden');
   currentTopPlans = computeDynamicTopPlans(activeOppLineup);
   const oppUsedCnt = Object.values(oppSubChoices).filter(Boolean).length;
@@ -1692,53 +2038,14 @@ function renderTopPlans(activeOppLineup) {{
   }}).join('');
 }}
 
-function renderWaitingBanner() {{
-  const box = document.getElementById('waitingBanner');
-  const uploadUrl = `https://github.com/${{DATA.github_repo}}/upload/${{DATA.github_branch}}/matchups`;
-  if (DATA.waiting_for_current_gw) {{
-    box.innerHTML = `
-      <div class="waiting-banner urgent">
-        <div class="waiting-text">
-          ⏳ <b>VÒNG ${{DATA.fpl_current_gw}} ĐÃ QUA DEADLINE!</b> Hệ thống đang giữ nguyên <b>Kết quả chung cuộc Vòng ${{DATA.gw}}</b> để không bị lệch đội hình.<br>
-          Hãy tải file Excel cặp đấu Vòng ${{DATA.fpl_current_gw}} (tên file có chữ <b>GW${{DATA.fpl_current_gw}}</b>) vào thư mục <code>matchups/</code> để tự động kích hoạt chế độ theo dõi Live &amp; Thay dự bị cho Vòng ${{DATA.fpl_current_gw}}.
-        </div>
-        <a class="btn btn-upload" href="${{uploadUrl}}" target="_blank">📤 Tải file Excel GW${{DATA.fpl_current_gw}} lên GitHub</a>
-      </div>`;
-  }} else if (DATA.gw_finished) {{
-    const dlText = DATA.next_deadline_vn ? ` (Deadline: <b>${{DATA.next_deadline_vn}}</b>)` : '';
-    box.innerHTML = `
-      <div class="waiting-banner">
-        <div class="waiting-text">
-          🏁 <b>Vòng ${{DATA.gw}} đã kết thúc — Không cần thay người nữa.</b> Hệ thống đang chờ danh sách cặp đấu <b>Vòng ${{DATA.next_expected_gw}}</b>${{dlText}}.<br>
-          Sau khi chốt file Excel Vòng ${{DATA.next_expected_gw}}, tải lên thư mục <code>matchups/</code> là trang web sẽ tự động mở lại chế độ Live &amp; Thay dự bị.
-        </div>
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <a class="btn btn-github" href="${{uploadUrl}}" target="_blank">📁 Mở thư mục matchups/</a>
-          <button class="btn btn-reset" onclick="toggleEditFinalSubs()">${{editFinalSubs ? '✕ Xong chỉnh sửa' : '🔧 Chỉnh bổ sung thay người GW'+DATA.gw}}</button>
-        </div>
-      </div>`;
-  }} else {{
-    box.innerHTML = '';
-  }}
-}}
-
 function renderAll() {{
   const usedVnSubs = Object.values(vnSubChoices).filter(Boolean);
   const usedOppSubs = Object.values(oppSubChoices).filter(Boolean);
   const totalUsedBoth = usedVnSubs.length + usedOppSubs.length;
-  const isFinalView = DATA.gw_finished && !editFinalSubs;
+  const isFinalView = currentGwFinished && !editFinalSubs;
 
-  const activeVnLineup = DATA.matches.map((m, idx) => {{
-    const sid = vnSubChoices[idx];
-    return sid ? DATA.vn_subs.find(s => s.id === Number(sid)) : m.vn;
-  }});
-  const activeOppLineup = DATA.matches.map((m, idx) => {{
-    const sid = oppSubChoices[idx];
-    return sid ? DATA.opp_subs.find(s => s.id === Number(sid)) : m.opp;
-  }});
-
-  renderWaitingBanner();
-  renderTopPlans(activeOppLineup);
+  const activeVnLineup = computedMatches.map((m, idx) => vnSubChoices[idx] ? computedVnSubs.find(s => s.id === Number(vnSubChoices[idx])) : m.vn);
+  const activeOppLineup = computedMatches.map((m, idx) => oppSubChoices[idx] ? computedOppSubs.find(s => s.id === Number(oppSubChoices[idx])) : m.opp);
 
   const ambush = isFinalView
     ? {{ perMatchThreat: [], bestDrop: 0, bestMoves: [], remOppQuota: 0 }}
@@ -1748,76 +2055,72 @@ function renderAll() {{
   document.getElementById('mainTableTitle').textContent = isFinalView
     ? `Kết Quả Chung Cuộc 11 Cặp Đấu Chính Thức — GW${{DATA.gw}}`
     : `Bảng Đối chiếu 11 Cặp Đấu Chính Thức — GW${{DATA.gw}}`;
-  document.getElementById('copyBtn').textContent = isFinalView
-    ? '📋 Copy kết quả chung cuộc'
-    : '📋 Copy báo cáo gửi nhóm';
+  document.getElementById('copyBtn').textContent = isFinalView ? '📋 Copy kết quả chung cuộc' : '📋 Copy báo cáo gửi nhóm';
 
   const confirmBtn = document.getElementById('confirmBtn');
   const resetBtn = document.getElementById('resetBtn');
+  const editFinalBtn = document.getElementById('editFinalBtn');
   const banner = document.getElementById('confirmBanner');
+
+  if (currentGwFinished) {{
+    editFinalBtn.classList.remove('hidden');
+    editFinalBtn.textContent = editFinalSubs ? '✕ Xong sửa' : '🔧 Sửa thay người';
+  }} else {{
+    editFinalBtn.classList.add('hidden');
+  }}
 
   if (isFinalView) {{
     confirmBtn.style.display = 'none';
     resetBtn.style.display = 'none';
     if (totalUsedBoth > 0) {{
       const vnSum = Object.entries(vnSubChoices).map(([idx, sid]) => {{
-        const m = DATA.matches[Number(idx)], s = DATA.vn_subs.find(x => x.id === Number(sid));
+        const m = computedMatches[Number(idx)], s = computedVnSubs.find(x => x.id === Number(sid));
         return `<b>#${{m.no}}</b> (${{m.vn.mgr}} → <b>${{s.mgr}}</b>)`;
       }}).join(' • ');
       const oppSum = Object.entries(oppSubChoices).map(([idx, sid]) => {{
-        const m = DATA.matches[Number(idx)], s = DATA.opp_subs.find(x => x.id === Number(sid));
+        const m = computedMatches[Number(idx)], s = computedOppSubs.find(x => x.id === Number(sid));
         return `<b>#${{m.no}}</b> (${{m.opp.mgr}} → <b>${{s.mgr}}</b>)`;
       }}).join(' • ');
       banner.className = 'confirm-banner show';
       banner.innerHTML = `
         <div class="confirm-banner-text">
-          <div>📋 <b>Thay người đã áp dụng trong GW${{DATA.gw}}:</b>
-            ${{vnSum ? ` VN: ${{vnSum}}` : ''}}
-            ${{oppSum ? ` | Đối thủ: ${{oppSum}}` : ''}}
-          </div>
+          ✅ <b>Thay người đã áp dụng GW${{DATA.gw}}:</b>
+          ${{vnSum ? ` VN: ${{vnSum}}` : ''}}${{oppSum ? ` | Đối thủ: ${{oppSum}}` : ''}}
         </div>
-        ${{confirmedSource !== 'github' ? `<button class="btn btn-github" onclick="saveSubsToGitHub()">☁️ Lưu lịch sử lên GitHub</button>` : ''}}
+        ${{confirmedSource === 'local' ? `<button class="btn btn-github" onclick="saveSubsToGitHub()">☁️ Lưu cố định</button>` : ''}}
       `;
     }} else {{
-      banner.className = 'confirm-banner';
-      banner.innerHTML = '';
+      banner.className = 'confirm-banner'; banner.innerHTML = '';
     }}
   }} else {{
     resetBtn.style.display = 'inline-block';
     if (isConfirmed && totalUsedBoth > 0) {{
       confirmBtn.style.display = 'none';
       const vnSum = Object.entries(vnSubChoices).map(([idx, sid]) => {{
-        const m = DATA.matches[Number(idx)], s = DATA.vn_subs.find(x => x.id === Number(sid));
+        const m = computedMatches[Number(idx)], s = computedVnSubs.find(x => x.id === Number(sid));
         return `<b>#${{m.no}}</b> (${{m.vn.mgr}} → <b>${{s.mgr}}</b>)`;
       }}).join(' • ');
       const oppSum = Object.entries(oppSubChoices).map(([idx, sid]) => {{
-        const m = DATA.matches[Number(idx)], s = DATA.opp_subs.find(x => x.id === Number(sid));
+        const m = computedMatches[Number(idx)], s = computedOppSubs.find(x => x.id === Number(sid));
         return `<b>#${{m.no}}</b> (${{m.opp.mgr}} → <b>${{s.mgr}}</b>)`;
       }}).join(' • ');
-      const srcNote = confirmedSource === 'github'
-        ? 'Đã cập nhật thay đổi người.'
-        : 'Đã khóa trên máy bạn & gắn vào link URL. Bấm <b>Lưu chốt lên GitHub</b> để cố định cho cả team ở link gốc.';
       banner.className = 'confirm-banner show';
       banner.innerHTML = `
         <div class="confirm-banner-text">
-          <div>✅ <b>ĐANG THEO DÕI KẾT QUẢ THỰC TẾ HAI CHIỀU:</b></div>
-          ${{vnSum ? `<div>• <b>VN thay (${{usedVnSubs.length}}/${{DATA.max_vn_subs}}):</b> ${{vnSum}}</div>` : ''}}
-          ${{oppSum ? `<div>• <b>Đối thủ thay (${{usedOppSubs.length}}/${{DATA.max_opp_subs}}):</b> ${{oppSum}}</div>` : ''}}
-          <div style="font-size:11.5px; color:#a7f3d0; margin-top:2px;">${{srcNote}}</div>
+          ✅ <b>Đội hình chính thức sau thay dự bị:</b>
+          ${{vnSum ? ` <span>VN (${{usedVnSubs.length}}/${{DATA.max_vn_subs}}): ${{vnSum}}</span>` : ''}}
+          ${{oppSum ? ` • <span>Đối thủ (${{usedOppSubs.length}}/${{DATA.max_opp_subs}}): ${{oppSum}}</span>` : ''}}
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          ${{confirmedSource !== 'github' ? `<button class="btn btn-github" onclick="saveSubsToGitHub()">☁️ Lưu chốt lên GitHub</button>` : ''}}
-          <button class="btn btn-reset" onclick="unlockSubstitutions()">✏️ Sửa / thêm thay người</button>
+          ${{confirmedSource === 'local' ? `<button class="btn btn-github" onclick="saveSubsToGitHub()">☁️ Lưu cố định</button>` : ''}}
+          <button class="btn btn-reset" onclick="unlockSubstitutions()">✏️ Sửa thay người</button>
         </div>
       `;
     }} else {{
       confirmBtn.style.display = 'inline-block';
       confirmBtn.disabled = totalUsedBoth === 0;
-      confirmBtn.textContent = totalUsedBoth > 0
-        ? `✅ Xác nhận (VN:${{usedVnSubs.length}}, ĐT:${{usedOppSubs.length}})`
-        : '✅ Xác nhận thay dự bị';
-      banner.className = 'confirm-banner';
-      banner.innerHTML = '';
+      confirmBtn.textContent = totalUsedBoth > 0 ? `✅ Xác nhận (VN:${{usedVnSubs.length}}, ĐT:${{usedOppSubs.length}})` : '✅ Xác nhận thay dự bị';
+      banner.className = 'confirm-banner'; banner.innerHTML = '';
     }}
   }}
 
@@ -1825,27 +2128,13 @@ function renderAll() {{
   if (isFinalView) {{
     thead.innerHTML = `
       <tr>
-        <th>#</th>
-        <th>Vietnam Team</th>
-        <th>Điểm VN</th>
-        <th>Chênh</th>
-        <th>Kết quả</th>
-        <th>Điểm Đối thủ</th>
-        <th>Đối thủ</th>
-        <th>Thay người đã dùng</th>
+        <th>#</th><th>Vietnam Team</th><th>Điểm VN</th><th>Chênh</th><th>Kết quả</th><th>Điểm Đối thủ</th><th>Đối thủ</th><th>Thay người</th>
       </tr>`;
   }} else {{
     thead.innerHTML = `
       <tr>
-        <th>#</th>
-        <th>Vietnam Team</th>
-        <th>Net → Dự kiến</th>
-        <th>Chênh (Dự kiến)</th>
-        <th>Xác suất VN Thắng</th>
-        <th>Đối thủ (Net → Dự kiến)</th>
-        <th>Khác biệt còn lại (+xPts)</th>
-        <th>Cảnh báo Dự bị Đối thủ</th>
-        <th>Thay Dự bị (VN / Đối thủ)</th>
+        <th>#</th><th>Vietnam Team</th><th>Net → Dự kiến</th><th>Chênh (Dự kiến)</th><th>Xác suất VN Thắng</th>
+        <th>Đối thủ (Net → Dự kiến)</th><th>Khác biệt còn lại (+xPts)</th><th>Nguy cơ Dự bị ĐThủ</th><th>Thay Dự bị (VN / ĐT)</th>
       </tr>`;
   }}
 
@@ -1853,14 +2142,13 @@ function renderAll() {{
   const tbody = document.getElementById('matchBody');
   tbody.innerHTML = '';
 
-  DATA.matches.forEach((m, idx) => {{
+  computedMatches.forEach((m, idx) => {{
     const chosenVnId = vnSubChoices[idx];
     const chosenOppId = oppSubChoices[idx];
     const vn = activeVnLineup[idx];
     const opp = activeOppLineup[idx];
     const liveDelta = vn.net - opp.net;
-    vnTotalPts += vn.net;
-    oppTotalPts += opp.net;
+    vnTotalPts += vn.net; oppTotalPts += opp.net;
     if (liveDelta > 0) liveW++; else if (liveDelta < 0) liveL++; else liveD++;
 
     const hoverBtnEvents = `onmouseenter="scheduleShowRivals(${{idx}})" onmouseleave="scheduleHideRivals()"`;
@@ -1868,8 +2156,7 @@ function renderAll() {{
 
     if (isFinalView) {{
       const deltaCls = liveDelta > 0 ? 'win' : (liveDelta < 0 ? 'lose' : 'draw');
-      const resHtml = liveDelta > 0
-        ? '<span class="res-pill res-win">🏆 THẮNG</span>'
+      const resHtml = liveDelta > 0 ? '<span class="res-pill res-win">🏆 THẮNG</span>'
         : (liveDelta < 0 ? '<span class="res-pill res-lose">❌ THUA</span>' : '<span class="res-pill res-draw">🤝 HÒA</span>');
       const subParts = [];
       if (chosenVnId) subParts.push(`<div><span class="badge-sub-in" style="margin-left:0;">VN thay</span> <span class="rem">ra ${{m.vn.mgr}} (${{m.vn.net}}đ)</span></div>`);
@@ -1877,22 +2164,13 @@ function renderAll() {{
 
       tbody.innerHTML += `
         <tr class="match-row ${{chosenVnId ? 'sub-confirmed' : ''}} ${{oppRowMark}}">
-          <td>
-            <b>${{m.no}}</b><br>
-            <button class="btn btn-view" ${{hoverBtnEvents}} onclick="openRivalsModal(${{idx}}, event)">🔍 Soi</button>
-          </td>
-          <td>
-            <b>${{vn.mgr}}</b> <span class="rem">(${{vn.team}})</span>${{vn.chip ? `<span class="chip">${{vn.chip}}</span>` : ''}}${{chosenVnId ? '<span class="badge-sub-in">SUB IN</span>' : ''}}<br>
-            <span class="rem">C: ${{vn.cap}} | Overall: ${{vn.overall || '—'}}</span>
-          </td>
+          <td><b>${{m.no}}</b><br><button class="btn btn-view" ${{hoverBtnEvents}} onclick="openRivalsModal(${{idx}}, event)">🔍 Soi</button></td>
+          <td><b>${{vn.mgr}}</b> <span class="rem">(${{vn.team}})</span>${{vn.chip ? `<span class="chip">${{vn.chip}}</span>` : ''}}${{chosenVnId ? '<span class="badge-sub-in">SUB IN</span>' : ''}}<br><span class="rem">C: ${{vn.cap}} | Overall: ${{vn.overall || '—'}}</span></td>
           <td><b style="font-size:15px; color:#38bdf8;">${{vn.net}}</b>${{vn.hits ? `<span class="hits"> (-${{vn.hits}})</span>` : ''}}</td>
           <td class="${{deltaCls}}" style="font-size:14.5px;">${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</td>
           <td>${{resHtml}}</td>
           <td><b style="font-size:15px;">${{opp.net}}</b>${{opp.hits ? `<span class="hits"> (-${{opp.hits}})</span>` : ''}}</td>
-          <td>
-            <b>${{opp.mgr}}</b> ${{opp.team ? `<span class="rem">(${{opp.team}})</span>` : ''}}${{opp.chip ? `<span class="chip">${{opp.chip}}</span>` : ''}}${{chosenOppId ? '<span class="badge-opp-in">SUB IN</span>' : ''}}<br>
-            <span class="rem">C: ${{opp.cap}} | Overall: ${{opp.overall || '—'}}</span>
-          </td>
+          <td><b>${{opp.mgr}}</b> ${{opp.team ? `<span class="rem">(${{opp.team}})</span>` : ''}}${{opp.chip ? `<span class="chip">${{opp.chip}}</span>` : ''}}${{chosenOppId ? '<span class="badge-opp-in">SUB IN</span>' : ''}}<br><span class="rem">C: ${{opp.cap}} | Overall: ${{opp.overall || '—'}}</span></td>
           <td>${{subParts.length ? subParts.join('') : '<span class="rem">—</span>'}}</td>
         </tr>`;
       return;
@@ -1906,41 +2184,33 @@ function renderAll() {{
     const isTopOppTarget = oppTargetSet.has(idx);
 
     let threatHtml = '';
-    if (threat.alreadySubbed) {{
-      threatHtml = '<span class="badge-opp-in" style="margin-left:0;">✓ ĐThủ đã thay cặp này</span>';
-    }} else if (ambush.remOppQuota <= 0) {{
-      threatHtml = '<span class="badge-safe">ĐThủ đã hết quyền thay</span>';
-    }} else if (threat.sub && threat.drop >= 0.25) {{
-      threatHtml = `<span class="badge-warn">${{isTopOppTarget ? '🎯 MỤC TIÊU #1: ' : '⚠️ Nguy cơ cao: '}}${{threat.sub.mgr}}</span>
-        <div class="rem">Kéo VN: <b>${{pwPct}}% → ${{Math.round(threat.newPw*100)}}%</b> (-${{threat.drop.toFixed(2)}} EV)</div>`;
-    }} else if (threat.sub && threat.drop >= 0.10) {{
-      threatHtml = `<span class="badge-mid">⚡ Cảnh giác: ${{threat.sub.mgr}}</span>
-        <div class="rem">Kéo VN: ${{pwPct}}% → ${{Math.round(threat.newPw*100)}}% (-${{threat.drop.toFixed(2)}} EV)</div>`;
-    }} else {{
-      threatHtml = '<span class="badge-safe">An toàn trước dự bị còn lại</span>';
-    }}
+    if (threat.alreadySubbed) threatHtml = '<span class="badge-opp-in" style="margin-left:0;">✓ ĐThủ đã thay</span>';
+    else if (ambush.remOppQuota <= 0) threatHtml = '<span class="badge-safe">ĐThủ hết quyền thay</span>';
+    else if (threat.sub && threat.drop >= 0.25) threatHtml = `<span class="badge-warn">${{isTopOppTarget ? '🎯 MỤC TIÊU #1: ' : '⚠️ Nguy cơ cao: '}}${{threat.sub.mgr}}</span><div class="rem">VN: <b>${{pwPct}}% → ${{Math.round(threat.newPw*100)}}%</b></div>`;
+    else if (threat.sub && threat.drop >= 0.10) threatHtml = `<span class="badge-mid">⚡ Cảnh giác: ${{threat.sub.mgr}}</span><div class="rem">VN: ${{pwPct}}% → ${{Math.round(threat.newPw*100)}}%</div>`;
+    else threatHtml = '<span class="badge-safe">An toàn</span>';
 
     let subCellHtml = '';
     if (isConfirmed) {{
       const parts = [];
       if (chosenVnId) parts.push(`<div><span class="badge-sub-in" style="margin-left:0;">✓ VN thay</span> <span class="rem">ra ${{m.vn.mgr}}</span></div>`);
       if (chosenOppId) parts.push(`<div><span class="badge-opp-in" style="margin-left:0;">✓ ĐT thay</span> <span class="rem">ra ${{m.opp.mgr}}</span></div>`);
-      subCellHtml = parts.length ? parts.join('') : '<span class="rem">Giữ đội hình gốc</span>';
+      subCellHtml = parts.length ? parts.join('') : '<span class="rem">Giữ gốc</span>';
     }} else {{
       const vnOpts = ['<option value="">-- Giữ chính --</option>'].concat(
-        [...DATA.vn_subs].sort((a, b) => b.proj_net - a.proj_net).map(s => {{
+        [...computedVnSubs].sort((a, b) => b.proj_net - a.proj_net).map(s => {{
           const taken = usedVnSubs.includes(String(s.id)) && String(chosenVnId) !== String(s.id);
-          const disabled = (taken || (!chosenVnId && usedVnSubs.length >= DATA.max_vn_subs)) ? 'disabled' : '';
-          const selected = String(chosenVnId) === String(s.id) ? 'selected' : '';
-          return `<option value="${{s.id}}" ${{selected}} ${{disabled}}>${{s.mgr}} (${{s.net}}→${{s.proj_net.toFixed(1)}})</option>`;
+          const dis = (taken || (!chosenVnId && usedVnSubs.length >= DATA.max_vn_subs)) ? 'disabled' : '';
+          const sel = String(chosenVnId) === String(s.id) ? 'selected' : '';
+          return `<option value="${{s.id}}" ${{sel}} ${{dis}}>${{s.mgr}} (${{s.net}}→${{s.proj_net.toFixed(1)}})</option>`;
         }})
       ).join('');
       const oppOpts = ['<option value="">-- Giữ chính --</option>'].concat(
-        [...DATA.opp_subs].sort((a, b) => b.proj_net - a.proj_net).map(s => {{
+        [...computedOppSubs].sort((a, b) => b.proj_net - a.proj_net).map(s => {{
           const taken = usedOppSubs.includes(String(s.id)) && String(chosenOppId) !== String(s.id);
-          const disabled = (taken || (!chosenOppId && usedOppSubs.length >= DATA.max_opp_subs)) ? 'disabled' : '';
-          const selected = String(chosenOppId) === String(s.id) ? 'selected' : '';
-          return `<option value="${{s.id}}" ${{selected}} ${{disabled}}>${{s.mgr}} (${{s.net}}→${{s.proj_net.toFixed(1)}})</option>`;
+          const dis = (taken || (!chosenOppId && usedOppSubs.length >= DATA.max_opp_subs)) ? 'disabled' : '';
+          const sel = String(chosenOppId) === String(s.id) ? 'selected' : '';
+          return `<option value="${{s.id}}" ${{sel}} ${{dis}}>${{s.mgr}} (${{s.net}}→${{s.proj_net.toFixed(1)}})</option>`;
         }})
       ).join('');
       subCellHtml = `
@@ -1951,46 +2221,27 @@ function renderAll() {{
     }}
 
     const rowHighlight = chosenVnId ? (isConfirmed ? 'sub-confirmed' : 'sub-active') : '';
-    const vnBadge = chosenVnId
-      ? (isConfirmed ? `<span class="badge-sub-in">✓ ĐÃ THAY</span>` : `<span class="badge-sub-draft">THỬ</span>`)
-      : '';
-    const oppBadge = chosenOppId
-      ? (isConfirmed ? `<span class="badge-opp-in">✓ ĐT THAY</span>` : `<span class="badge-opp-draft">ĐT THỬ</span>`)
-      : '';
+    const vnBadge = chosenVnId ? (isConfirmed ? `<span class="badge-sub-in">✓ ĐÃ THAY</span>` : `<span class="badge-sub-draft">THỬ</span>`) : '';
+    const oppBadge = chosenOppId ? (isConfirmed ? `<span class="badge-opp-in">✓ ĐT THAY</span>` : `<span class="badge-opp-draft">ĐT THỬ</span>`) : '';
 
     tbody.innerHTML += `
       <tr class="match-row ${{rowHighlight}} ${{oppRowMark}} ${{isTopOppTarget && threat.drop >= 0.15 ? 'opp-target' : ''}}">
-        <td>
-          <b>${{m.no}}</b><br>
-          <button class="btn btn-view" ${{hoverBtnEvents}} onclick="openRivalsModal(${{idx}}, event)">🔍 Soi</button>
-        </td>
+        <td><b>${{m.no}}</b><br><button class="btn btn-view" ${{hoverBtnEvents}} onclick="openRivalsModal(${{idx}}, event)">🔍 Soi</button></td>
         <td>
           <b>${{vn.mgr}}</b> <span class="rem">(${{vn.team}})</span>${{vn.chip ? `<span class="chip">${{vn.chip}}</span>` : ''}}${{vnBadge}}<br>
-          <span class="rem">C: ${{vn.cap}} | Còn: <b>${{vn.remaining.length}}</b> (+${{vn.rem_xpts_total.toFixed(1)}} xPts)</span>
+          <span class="rem">C: ${{vn.cap}} | Còn: ${{fmtRemCount(vn.remaining)}} (+${{vn.rem_xpts_total.toFixed(1)}} xPts)</span>
           ${{chosenVnId ? `<div class="sub-note">Thay cho: ${{m.vn.mgr}} (${{m.vn.net}}đ)</div>` : ''}}
         </td>
-        <td>
-          <b>${{vn.net}}</b>${{vn.hits ? `<span class="hits">(-${{vn.hits}})</span>` : ''}} → <b style="color:#38bdf8">${{vn.proj_net.toFixed(1)}}</b>
-        </td>
-        <td class="${{deltaCls}}">
-          <div>Hiện tại: ${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</div>
-          <div>Dự kiến: ${{pr.projMargin > 0 ? '+' : ''}}${{pr.projMargin.toFixed(1)}}</div>
-        </td>
-        <td>
-          <b class="${{pwPct >= 60 ? 'win' : (pwPct <= 40 ? 'lose' : 'draw')}}">${{pwPct}}%</b>
-          <span class="rem">(EV: ${{pr.ev.toFixed(2)}})</span>
-          <div class="bar-wrap"><div class="bar-fill" style="width:${{pwPct}}%"></div></div>
-        </td>
+        <td><b>${{vn.net}}</b>${{vn.hits ? `<span class="hits">(-${{vn.hits}})</span>` : ''}} → <b style="color:#38bdf8">${{vn.proj_net.toFixed(1)}}</b></td>
+        <td class="${{deltaCls}}"><div>Hiện tại: ${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</div><div>Dự kiến: ${{pr.projMargin > 0 ? '+' : ''}}${{pr.projMargin.toFixed(1)}}</div></td>
+        <td><b class="${{pwPct >= 60 ? 'win' : (pwPct <= 40 ? 'lose' : 'draw')}}">${{pwPct}}%</b> <span class="rem">(EV: ${{pr.ev.toFixed(2)}})</span><div class="bar-wrap"><div class="bar-fill" style="width:${{pwPct}}%"></div></div></td>
         <td>
           <b>${{opp.mgr}}</b> ${{opp.team ? `<span class="rem">(${{opp.team}})</span>` : ''}}${{opp.chip ? `<span class="chip">${{opp.chip}}</span>` : ''}}${{oppBadge}}<br>
           <b>${{opp.net}}</b>${{opp.hits ? `<span class="hits">(-${{opp.hits}})</span>` : ''}} → <b>${{opp.proj_net.toFixed(1)}}</b>
-          <span class="rem">(Còn ${{opp.remaining.length}})</span>
+          <div class="rem">Còn: ${{fmtRemCount(opp.remaining)}}</div>
           ${{chosenOppId ? `<div class="opp-note">Thay cho: ${{m.opp.mgr}} (${{m.opp.net}}đ)</div>` : ''}}
         </td>
-        <td>
-          <div class="diff-vn">VN: ${{pr.diffA.join(', ') || '—'}}</div>
-          <div class="diff-opp">ĐThủ: ${{pr.diffB.join(', ') || '—'}}</div>
-        </td>
+        <td><div class="diff-vn">VN: ${{pr.diffA.join(', ') || '—'}}</div><div class="diff-opp">ĐThủ: ${{pr.diffB.join(', ') || '—'}}</div></td>
         <td>${{threatHtml}}</td>
         <td>${{subCellHtml}}</td>
       </tr>`;
@@ -1999,7 +2250,7 @@ function renderAll() {{
   lastRenderState = {{ liveW, liveD, liveL, totalEv, vnTotalPts, oppTotalPts, ambush }};
 
   if (rvPinned && rvCurrentIdx !== null) {{
-    document.getElementById('rvPopover').innerHTML = buildRivalsCardHtml(rvCurrentIdx, true);
+    document.getElementById('rvPopover').innerHTML = buildRivalsCardHtml(rvCurrentIdx);
   }}
 
   if (isFinalView) {{
@@ -2007,87 +2258,47 @@ function renderAll() {{
     const outcomeColor = liveW > liveL ? '#4ade80' : (liveW < liveL ? '#f87171' : '#facc15');
     const ptsDiff = vnTotalPts - oppTotalPts;
     document.getElementById('summary').innerHTML = `
-      <div class="card">
-        <div class="card-title">Tỷ số Chung cuộc GW${{DATA.gw}}</div>
-        <div class="score-big" style="color:${{outcomeColor}}">VN ${{liveW}} – ${{liveL}} ĐThủ</div>
-        <div class="score-sub"><b>${{outcomeText}}</b> (Hòa ${{liveD}})</div>
-      </div>
-      <div class="card">
-        <div class="card-title">Tổng điểm 11 cặp (Tie-breaker)</div>
-        <div class="score-big">${{vnTotalPts}} – ${{oppTotalPts}}</div>
-        <div class="score-sub">Chênh lệch tổng điểm: <b class="${{ptsDiff >= 0 ? 'win' : 'lose'}}">${{ptsDiff >= 0 ? '+' : ''}}${{ptsDiff}}</b></div>
-      </div>
-      <div class="card">
-        <div class="card-title">Thay dự bị đã dùng</div>
-        <div class="score-big">VN ${{usedVnSubs.length}}/${{DATA.max_vn_subs}} • ĐT ${{usedOppSubs.length}}/${{DATA.max_opp_subs}}</div>
-        <div class="score-sub">Đã đóng quyền thay người GW${{DATA.gw}}</div>
-      </div>
-      <div class="card">
-        <div class="card-title">Trạng thái vòng tiếp theo</div>
-        <div class="score-big" style="color:#a5b4fc; font-size:19px;">Chờ Excel GW${{DATA.next_expected_gw}}</div>
-        <div class="score-sub">${{DATA.waiting_for_current_gw ? 'GW'+DATA.fpl_current_gw+' đã mở màn!' : (DATA.next_deadline_vn || 'Sẵn sàng sau deadline')}}</div>
-      </div>
+      <div class="card"><div class="card-title">Tỷ số Chung cuộc GW${{DATA.gw}}</div><div class="score-big" style="color:${{outcomeColor}}">VN ${{liveW}} – ${{liveL}} ĐThủ</div><div class="score-sub"><b>${{outcomeText}}</b> (Hòa ${{liveD}})</div></div>
+      <div class="card"><div class="card-title">Tổng điểm 11 cặp</div><div class="score-big">${{vnTotalPts}} – ${{oppTotalPts}}</div><div class="score-sub">Chênh lệch: <b class="${{ptsDiff >= 0 ? 'win' : 'lose'}}">${{ptsDiff >= 0 ? '+' : ''}}${{ptsDiff}}</b></div></div>
+      <div class="card"><div class="card-title">Thay dự bị đã dùng</div><div class="score-big">VN ${{usedVnSubs.length}}/${{DATA.max_vn_subs}} • ĐT ${{usedOppSubs.length}}/${{DATA.max_opp_subs}}</div><div class="score-sub">Vòng ${{DATA.gw}} đã khép lại</div></div>
+      <div class="card"><div class="card-title">Vòng tiếp theo</div><div class="score-big" style="color:#a5b4fc; font-size:19px;">GW${{DATA.next_expected_gw}}</div><div class="score-sub">${{DATA.next_deadline_vn ? 'Deadline: ' + DATA.next_deadline_vn : 'Đang chờ lịch đối đầu mới'}}</div></div>
     `;
     document.getElementById('oppAlertBox').innerHTML = '';
   }} else {{
     const oppWorstCardSub = ambush.remOppQuota > 0
       ? `ĐThủ còn ${{ambush.remOppQuota}} quyền thay (kéo tối đa -${{ambush.bestDrop.toFixed(2)}} EV)`
-      : `Đối thủ đã dùng hết ${{DATA.max_opp_subs}}/${{DATA.max_opp_subs}} quyền thay`;
-
+      : `Đối thủ đã hết quyền thay`;
     document.getElementById('summary').innerHTML = `
-      <div class="card">
-        <div class="card-title">Tỷ số thực tế hiện tại ${{isConfirmed ? '(Đã chốt thay)' : ''}}</div>
-        <div class="score-big">VN ${{liveW}} – ${{liveL}} ĐThủ</div>
-        <div class="score-sub">Hòa: ${{liveD}} cặp</div>
-      </div>
-      <div class="card">
-        <div class="card-title">Tỷ số Kỳ vọng (xPts)</div>
-        <div class="score-big" style="color:#4ade80">${{totalEv.toFixed(2)}} – ${{(11 - totalEv).toFixed(2)}}</div>
-        <div class="score-sub">Gốc tải trang: ${{DATA.base_ev.toFixed(2)}} (Chênh ${{totalEv - DATA.base_ev >= 0 ? '+' : ''}}${{(totalEv - DATA.base_ev).toFixed(2)}})</div>
-      </div>
-      <div class="card">
-        <div class="card-title">Nếu ĐThủ dùng quyền thay còn lại</div>
-        <div class="score-big" style="color:${{ambush.remOppQuota > 0 ? '#f87171' : '#4ade80'}}">${{(totalEv - ambush.bestDrop).toFixed(2)}} – ${{(11 - totalEv + ambush.bestDrop).toFixed(2)}}</div>
-        <div class="score-sub">${{oppWorstCardSub}}</div>
-      </div>
-      <div class="card">
-        <div class="card-title">Quyền thay người đã dùng</div>
-        <div class="score-big">VN ${{usedVnSubs.length}}/${{DATA.max_vn_subs}} • ĐT ${{usedOppSubs.length}}/${{DATA.max_opp_subs}}</div>
-        <div class="score-sub">${{isConfirmed ? 'Đang khóa theo dõi thực tế' : 'Chọn ở cột cuối → bấm Xác nhận'}}</div>
-      </div>
+      <div class="card"><div class="card-title">Tỷ số thực tế hiện tại</div><div class="score-big">VN ${{liveW}} – ${{liveL}} ĐThủ</div><div class="score-sub">Hòa: ${{liveD}} cặp</div></div>
+      <div class="card"><div class="card-title">Tỷ số Kỳ vọng (xPts)</div><div class="score-big" style="color:#4ade80">${{totalEv.toFixed(2)}} – ${{(11 - totalEv).toFixed(2)}}</div><div class="score-sub">Gốc chưa thay: ${{baseEvLive.toFixed(2)}} (${{totalEv - baseEvLive >= 0 ? '+' : ''}}${{(totalEv - baseEvLive).toFixed(2)}})</div></div>
+      <div class="card"><div class="card-title">Nếu ĐThủ phản công tối ưu</div><div class="score-big" style="color:${{ambush.remOppQuota > 0 ? '#f87171' : '#4ade80'}}">${{(totalEv - ambush.bestDrop).toFixed(2)}} – ${{(11 - totalEv + ambush.bestDrop).toFixed(2)}}</div><div class="score-sub">${{oppWorstCardSub}}</div></div>
+      <div class="card"><div class="card-title">Quyền thay người đã dùng</div><div class="score-big">VN ${{usedVnSubs.length}}/${{DATA.max_vn_subs}} • ĐT ${{usedOppSubs.length}}/${{DATA.max_opp_subs}}</div><div class="score-sub">${{isConfirmed ? 'Đã xác nhận thay người' : 'Chọn ở cột cuối → bấm Xác nhận'}}</div></div>
     `;
 
     const alertDiv = document.getElementById('oppAlertBox');
     if (ambush.remOppQuota > 0 && ambush.bestMoves.length && ambush.bestDrop >= 0.15) {{
       const lines = ambush.bestMoves.map(([mi, oi]) => {{
-        const m = DATA.matches[mi];
-        const osub = DATA.opp_subs[oi];
-        const vn = activeVnLineup[mi];
-        const oppNow = activeOppLineup[mi];
-        const b = calcMatchProbs(vn, oppNow);
-        const a = calcMatchProbs(vn, osub);
-        return `<li><b>Cặp #${{m.no}}</b> (${{vn.mgr}} vs ${{oppNow.mgr}}): Đối thủ có thể tung <b>${{osub.mgr}}</b> (${{osub.net}}→${{osub.proj_net.toFixed(1)}}đ) vào đánh úp, làm cửa thắng VN tụt từ <b>${{Math.round(b.pw*100)}}% → ${{Math.round(a.pw*100)}}%</b> (mất <b>-${{(b.ev - a.ev).toFixed(2)}} EV</b>).</li>`;
+        const m = computedMatches[mi], osub = computedOppSubs[oi];
+        const vn = activeVnLineup[mi], oppNow = activeOppLineup[mi];
+        const b = calcMatchProbs(vn, oppNow), a = calcMatchProbs(vn, osub);
+        return `<li><b>Cặp #${{m.no}}</b> (${{vn.mgr}} vs ${{oppNow.mgr}}): Đối thủ có thể tung <b>${{osub.mgr}}</b> (${{osub.net}}→${{osub.proj_net.toFixed(1)}}đ), kéo cửa thắng VN từ <b>${{Math.round(b.pw*100)}}% → ${{Math.round(a.pw*100)}}%</b> (mất <b>-${{(b.ev - a.ev).toFixed(2)}} EV</b>).</li>`;
       }}).join('');
-      alertDiv.innerHTML = `
-        <div class="alert-box">
-          <div class="alert-title">🚨 Cảnh báo Đối thủ Phản công (Còn ${{ambush.remOppQuota}} quyền thay — Kịch bản nguy hiểm nhất)</div>
-          <ul style="margin:0; padding-left:18px; font-size:13px;">${{lines}}</ul>
-        </div>`;
+      alertDiv.innerHTML = `<div class="alert-box"><div class="alert-title">🚨 Cảnh báo Đối thủ Phản công (Còn ${{ambush.remOppQuota}} quyền thay)</div><ul style="margin:0; padding-left:18px; font-size:13px;">${{lines}}</ul></div>`;
     }} else {{
       alertDiv.innerHTML = '';
     }}
   }}
 
-  renderSubs(DATA.vn_subs, 'vnSubHead', 'vnSubBody', vnSubChoices, false, isFinalView);
-  renderSubs(DATA.opp_subs, 'oppSubHead', 'oppSubBody', oppSubChoices, true, isFinalView);
+  renderFeedGameOptions();
+  renderEventsFeed();
+  renderTopPlans(activeOppLineup);
+  renderSubs(computedVnSubs, 'vnSubHead', 'vnSubBody', vnSubChoices, false, isFinalView);
+  renderSubs(computedOppSubs, 'oppSubHead', 'oppSubBody', oppSubChoices, true, isFinalView);
 }}
 
 function renderSubs(list, headId, bodyId, choicesMap, isOpp, isFinalView) {{
   const usedMap = {{}};
-  Object.entries(choicesMap).forEach(([idx, sid]) => {{
-    usedMap[String(sid)] = DATA.matches[Number(idx)].no;
-  }});
-
+  Object.entries(choicesMap).forEach(([idx, sid]) => {{ usedMap[String(sid)] = computedMatches[Number(idx)].no; }});
   const headEl = document.getElementById(headId);
   const bodyEl = document.getElementById(bodyId);
   if (isFinalView) {{
@@ -2095,95 +2306,80 @@ function renderSubs(list, headId, bodyId, choicesMap, isOpp, isFinalView) {{
     const sorted = [...list].sort((a, b) => b.net - a.net);
     bodyEl.innerHTML = sorted.map(s => {{
       const mNo = usedMap[String(s.id)];
-      const tag = mNo
-        ? (isOpp ? `<span class="badge-opp-in" style="margin-left:0;">✓ Đã vào Cặp #${{mNo}}</span>` : `<span class="badge-sub-in" style="margin-left:0;">✓ Đã vào Cặp #${{mNo}}</span>`)
-        : '<span class="rem">Dự bị không dùng</span>';
-      return `
-      <tr>
-        <td><b>${{s.mgr}}</b> <span class="rem">(${{s.team || s.id}})</span>${{s.chip ? `<span class="chip">${{s.chip}}</span>` : ''}}</td>
-        <td><b style="color:#38bdf8">${{s.net}}</b>${{s.hits ? `<span class="hits"> (-${{s.hits}})</span>` : ''}}</td>
-        <td class="rem">${{s.cap || '—'}}</td>
-        <td>${{tag}}</td>
-      </tr>`;
+      const tag = mNo ? (isOpp ? `<span class="badge-opp-in" style="margin-left:0;">✓ Vào Cặp #${{mNo}}</span>` : `<span class="badge-sub-in" style="margin-left:0;">✓ Vào Cặp #${{mNo}}</span>`) : '<span class="rem">Không dùng</span>';
+      return `<tr><td><b>${{s.mgr}}</b> <span class="rem">(${{s.team || s.id}})</span>${{s.chip ? `<span class="chip">${{s.chip}}</span>` : ''}}</td><td><b style="color:#38bdf8">${{s.net}}</b>${{s.hits ? `<span class="hits"> (-${{s.hits}})</span>` : ''}}</td><td class="rem">${{s.cap || '—'}}</td><td>${{tag}}</td></tr>`;
     }}).join('');
   }} else {{
     headEl.innerHTML = '<tr><th>HLV / Đội</th><th>Net</th><th>+xPts còn lại</th><th>Dự kiến</th><th>Danh sách còn lại</th></tr>';
     const sorted = [...list].sort((a, b) => b.proj_net - a.proj_net);
     bodyEl.innerHTML = sorted.map(s => {{
       const mNo = usedMap[String(s.id)];
-      let tag = '';
-      if (mNo) {{
-        if (isOpp) tag = isConfirmed ? `<span class="badge-opp-in">✓ Đã vào Cặp #${{mNo}}</span>` : `<span class="badge-opp-draft">Thử Cặp #${{mNo}}</span>`;
-        else tag = isConfirmed ? `<span class="badge-sub-in">✓ Đã vào Cặp #${{mNo}}</span>` : `<span class="badge-sub-draft">Thử Cặp #${{mNo}}</span>`;
-      }}
-      return `
-      <tr>
-        <td><b>${{s.mgr}}</b> <span class="rem">(${{s.team || s.id}})</span>${{s.chip ? `<span class="chip">${{s.chip}}</span>` : ''}}${{tag}}</td>
-        <td><b>${{s.net}}</b>${{s.hits ? `<span class="hits">(-${{s.hits}})</span>` : ''}}</td>
-        <td>+${{s.rem_xpts_total.toFixed(1)}} <span class="rem">(${{s.remaining.length}})</span></td>
-        <td><b style="color:#38bdf8">${{s.proj_net.toFixed(1)}}</b></td>
-        <td class="rem">${{fmtRem(s.remaining)}}</td>
-      </tr>`;
+      const tag = mNo ? (isOpp ? (isConfirmed ? `<span class="badge-opp-in">✓ Vào #${{mNo}}</span>` : `<span class="badge-opp-draft">Thử #${{mNo}}</span>`) : (isConfirmed ? `<span class="badge-sub-in">✓ Vào #${{mNo}}</span>` : `<span class="badge-sub-draft">Thử #${{mNo}}</span>`)) : '';
+      return `<tr><td><b>${{s.mgr}}</b> <span class="rem">(${{s.team || s.id}})</span>${{s.chip ? `<span class="chip">${{s.chip}}</span>` : ''}}${{tag}}</td><td><b>${{s.net}}</b>${{s.hits ? `<span class="hits">(-${{s.hits}})</span>` : ''}}</td><td>+${{s.rem_xpts_total.toFixed(1)}} <span class="rem">(${{fmtRemCount(s.remaining)}})</span></td><td><b style="color:#38bdf8">${{s.proj_net.toFixed(1)}}</b></td><td class="rem">${{fmtRem(s.remaining)}}</td></tr>`;
     }}).join('');
   }}
 }}
 
+/* ================= AUTO POLLING CHỈ TRONG GIỜ THI ĐẤU ================= */
 function isWithinMatchWindow() {{
-  if (DATA.gw_finished) return false;
+  if (currentGwFinished) return false;
   const now = Date.now();
-  const windows = DATA.live_windows || [];
-  return windows.some(([startMs, endMs]) => now >= startMs && now <= endMs);
+  return (DATA.live_windows || []).some(([s, e]) => now >= s && now <= e);
 }}
 
-function updateAutoRefreshBadge() {{
-  const el = document.getElementById('autoRefreshStatus');
+function updateLiveStatusIndicator() {{
+  const el = document.getElementById('liveStatusTxt');
+  const btn = document.getElementById('manualRefreshBtn');
   if (!el) return;
-  if (DATA.gw_finished || window.location.protocol === 'file:') {{
+  if (currentGwFinished) {{
     el.innerHTML = '';
+    if (btn) btn.classList.add('hidden');
     return;
   }}
-  if (isWithinMatchWindow()) {{
-    el.innerHTML = ' | <span style="color:#4ade80;">● Tự cập nhật: Đang bật (trong giờ thi đấu)</span>';
+  if (DATA.worker_url) {{
+    if (btn) btn.classList.remove('hidden');
+    if (isWithinMatchWindow()) {{
+      el.innerHTML = `<span style="color:#4ade80;">• Live tự động mỗi ${{DATA.poll_seconds}}s (đang trong giờ bóng lăn)</span>`;
+    }} else {{
+      el.innerHTML = `<span style="color:#94a3b8;">• Live tự động: Tạm nghỉ (ngoài giờ thi đấu)</span>`;
+    }}
   }} else {{
-    el.innerHTML = ' | <span style="color:#94a3b8;">○ Tự cập nhật: Tạm nghỉ (ngoài giờ bóng lăn)</span>';
+    el.innerHTML = `<span style="color:#94a3b8;">• Chế độ cập nhật định kỳ</span>`;
   }}
 }}
 
-async function checkForNewBuild() {{
-  updateAutoRefreshBadge();
-  if (DATA.gw_finished || window.location.protocol === 'file:') return;
-  if (document.visibilityState !== 'visible') return;
-  if (!isWithinMatchWindow()) return;
-
+async function checkHtmlFallbackBuild() {{
+  if (currentGwFinished || window.location.protocol === 'file:' || document.visibilityState !== 'visible' || !isWithinMatchWindow()) return;
   try {{
     const res = await fetch(`${{window.location.pathname}}?_chk=${{Date.now()}}`, {{ cache: 'no-store' }});
     if (!res.ok) return;
-    const htmlText = await res.text();
-    const m = htmlText.match(/<meta\\s+name="fpl-build"\\s+content="([^"]+)"/i);
+    const html = await res.text();
+    const m = html.match(/<meta\\s+name="fpl-build"\\s+content="([^"]+)"/i);
     if (!m || !m[1] || m[1] === DATA.build_id) return;
-
     const draftCount = Object.values(vnSubChoices).filter(Boolean).length + Object.values(oppSubChoices).filter(Boolean).length;
-    const isEditingDraft = !isConfirmed && draftCount > 0;
-    if (!isEditingDraft && !rvPinned) {{
-      window.location.reload();
-    }} else {{
-      document.getElementById('liveToast').classList.add('show');
-    }}
+    if (!(!isConfirmed && draftCount > 0) && !rvPinned) window.location.reload();
+    else document.getElementById('liveToast').classList.add('show');
   }} catch (e) {{}}
 }}
 
-function startSmartAutoRefresh() {{
-  updateAutoRefreshBadge();
-  if (DATA.gw_finished || window.location.protocol === 'file:') return;
-  setInterval(checkForNewBuild, 3 * 60 * 1000);
-  document.addEventListener('visibilitychange', () => {{
-    if (document.visibilityState === 'visible') checkForNewBuild();
-  }});
+function startLiveEngine() {{
+  updateLiveStatusIndicator();
+  if (currentGwFinished) return;
+  if (DATA.worker_url) {{
+    if (isWithinMatchWindow()) pollLiveNow(false);
+    setInterval(() => pollLiveNow(false), (DATA.poll_seconds || 45) * 1000);
+    document.addEventListener('visibilitychange', () => {{
+      if (document.visibilityState === 'visible' && isWithinMatchWindow()) pollLiveNow(false);
+    }});
+  }} else {{
+    setInterval(checkHtmlFallbackBuild, 3 * 60 * 1000);
+  }}
 }}
 
+recomputeAllTeams();
 initSubstitutions();
 renderAll();
-startSmartAutoRefresh();
+startLiveEngine();
 </script>
 </body>
 </html>"""
@@ -2204,7 +2400,7 @@ def main():
         elif not a.startswith("--"):
             file_args.append(a)
 
-    gw_meta, excel_path, players, live, prov_bonus, team_status, xpts_map, xpts_source = get_fpl_context(
+    gw_meta, excel_path, clubs, players_compact, fixtures_compact, live_compact, xpts_source = get_fpl_context(
         gw_override=gw_override,
         explicit_excel=file_args[0] if file_args else None,
         force_refresh_solio=force_solio,
@@ -2214,21 +2410,22 @@ def main():
     server_vn_subs, server_opp_subs, has_server_subs_file, subs_path = load_confirmed_subs(gw)
 
     all_teams = [m["vn"] for m in matches] + [m["opp"] for m in matches] + vn_subs + opp_subs
-    mode_str = "CHUNG CUỘC" if gw_meta["gw_finished"] else "LIVE"
-    wait_str = f" | Đang chờ Excel GW{gw_meta['fpl_current_gw']}" if gw_meta["waiting_for_current_gw"] else ""
-    print(f"File: {excel_path.name} | GW{gw} ({mode_str}{wait_str}) | {len(all_teams)} đội | Nguồn xPts: {xpts_source} | Chốt thay: {subs_path or 'Chưa'}")
+    print(f"File: {excel_path.name} | GW{gw} | {len(all_teams)} đội | xPts: {xpts_source} | Worker: {WORKER_URL or 'Chưa cấu hình'}")
 
     with ThreadPoolExecutor(max_workers=12) as ex:
-        results = list(ex.map(lambda t: analyze_team(t, gw, players, live, prov_bonus, team_status, xpts_map), all_teams))
+        results = list(ex.map(lambda t: fetch_team_picks(t, gw), all_teams))
 
     by_id = {r["id"]: r for r in results}
-    matches_data = [{"no": m["no"], "vn": by_id[m["vn"]["id"]], "opp": by_id[m["opp"]["id"]]} for m in matches]
-    vn_subs_data = [by_id[s["id"]] for s in vn_subs]
-    opp_subs_data = [by_id[s["id"]] for s in opp_subs]
+    matches_raw = [{"no": m["no"], "vn": by_id[m["vn"]["id"]], "opp": by_id[m["opp"]["id"]]} for m in matches]
+    vn_subs_raw = [by_id[s["id"]] for s in vn_subs]
+    opp_subs_raw = [by_id[s["id"]] for s in opp_subs]
 
-    base_ev = calc_base_ev(matches_data, vn_subs_data, opp_subs_data, server_vn_subs, server_opp_subs)
-    out_path = build_html(gw_meta, excel_path.name, xpts_source, matches_data, vn_subs_data, opp_subs_data, base_ev, server_vn_subs, server_opp_subs, has_server_subs_file)
-    print(f"Xong! Tỷ số kỳ vọng/thực tế: {base_ev:.2f} | Đã xuất: {out_path}")
+    out_path = build_html(
+        gw_meta, clubs, players_compact, fixtures_compact, live_compact,
+        xpts_source, matches_raw, vn_subs_raw, opp_subs_raw,
+        server_vn_subs, server_opp_subs, has_server_subs_file,
+    )
+    print(f"Xong! Đã xuất: {out_path}")
     if not no_browser:
         webbrowser.open(out_path.as_uri())
 

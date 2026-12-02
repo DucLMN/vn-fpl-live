@@ -118,135 +118,119 @@ def read_excel(filepath):
     return matches, vn_subs, opp_subs
 
 
-def extract_solio_xpts(raw_json, target_gw, players_by_id):
-    """Trích xuất xPts cho đúng target_gw từ JSON của Solio Analytics."""
+import unicodedata
+
+
+def _norm_txt(s):
+    if not s:
+        return ""
+    s = unicodedata.normalize("NFKD", str(s))
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    return "".join(ch for ch in s.lower() if ch.isalnum())
+
+
+def extract_solio_xpts(raw_json, target_gw, bs_data):
+    """
+    Đọc chính xác schema thực tế của Solio Analytics (/api/data/latest.json):
+    - Kiểm tra đúng raw_json["gameweek"] == target_gw (không lấy nhầm vòng sau)
+    - Gom toàn bộ cầu thủ từ các bảng topProjected, topCaptains, topDifferentials,
+      topGoals, topAssists, topBonus, topDefCon, topTransfersIn, topTransfersOut
+      (lấy trường prPoints, khớp theo tên + mã CLB để tránh trùng họ như 2 cầu thủ tên Palmer)
+    - Gom thêm csProb / prGoalsFor / prGoalsAgainst theo CLB từ bestCleanSheets & bestAttackingFixtures
+    """
+    if not isinstance(raw_json, dict):
+        return {}, {}
+
+    solio_gw = raw_json.get("gameweek") or raw_json.get("gw")
+    if solio_gw is not None and int(solio_gw) != int(target_gw):
+        return {}, {}
+
+    team_short_by_id = {t["id"]: t["short_name"].upper() for t in bs_data["teams"]}
+    team_id_by_key = {}
+    for t in bs_data["teams"]:
+        team_id_by_key[_norm_txt(t["short_name"])] = t["id"]
+        team_id_by_key[_norm_txt(t["name"])] = t["id"]
+
+    by_name_team = {}
+    by_second_team = {}
+    by_full_team = {}
+    by_name_pos = {}
+    by_name_only = defaultdict(list)
+
+    for p in bs_data["elements"]:
+        pid = p["id"]
+        tshort = team_short_by_id.get(p["team"], "")
+        pos_str = POS_MAP.get(p["element_type"], "")
+        wn = _norm_txt(p.get("web_name"))
+        sn = _norm_txt(p.get("second_name"))
+        fn = _norm_txt(f"{p.get('first_name', '')} {p.get('second_name', '')}")
+
+        if wn:
+            by_name_team[(wn, tshort)] = pid
+            by_name_pos[(wn, pos_str)] = pid
+            by_name_only[wn].append(pid)
+        if sn:
+            by_second_team[(sn, tshort)] = pid
+        if fn:
+            by_full_team[(fn, tshort)] = pid
+
     xpts = {}
-    gw_str = str(target_gw)
-    gw_keys = [
-        f"gw{gw_str}", f"GW{gw_str}", f"Gw{gw_str}",
-        f"xpts_{gw_str}", f"xp_{gw_str}", f"pts_{gw_str}",
-        f"points_{gw_str}", f"event_{gw_str}", gw_str,
-    ]
+    player_list_keys = (
+        "topProjected", "topCaptains", "topDifferentials",
+        "topGoals", "topAssists", "topBonus", "topDefCon",
+        "topTransfersIn", "topTransfersOut",
+    )
 
-    records = None
-    if isinstance(raw_json, list):
-        records = raw_json
-    elif isinstance(raw_json, dict):
-        for k in ("players", "data", "elements", "predictions", "items", "projections"):
-            if isinstance(raw_json.get(k), list):
-                records = raw_json[k]
-                break
-            if isinstance(raw_json.get(k), dict):
-                records = [{"_key_id": pid, **(val if isinstance(val, dict) else {"value": val})}
-                           for pid, val in raw_json[k].items()]
-                break
-        if records is None and all(str(k).isdigit() for k in list(raw_json.keys())[:5]):
-            records = [{"_key_id": pid, **(val if isinstance(val, dict) else {"value": val})}
-                       for pid, val in raw_json.items()]
-
-    if not records:
-        return {}
-
-    meta_gw = None
-    if isinstance(raw_json, dict):
-        for mk in ("gw", "gameweek", "current_gw", "next_gw", "event", "start_gw"):
-            if isinstance(raw_json.get(mk), int):
-                meta_gw = raw_json[mk]
-                break
-
-    name_to_id = {p["name"].lower(): pid for pid, p in players_by_id.items()}
-
-    def parse_float(v):
-        if isinstance(v, (int, float)):
-            return float(v)
-        if isinstance(v, str):
-            try:
-                return float(v)
-            except ValueError:
-                return None
-        return None
-
-    for rec in records:
-        if not isinstance(rec, dict):
+    for key in player_list_keys:
+        items = raw_json.get(key)
+        if not isinstance(items, list):
             continue
+        for rec in items:
+            if not isinstance(rec, dict):
+                continue
+            pr_pts = rec.get("prPoints")
+            if not isinstance(pr_pts, (int, float)):
+                continue
+            nm = _norm_txt(rec.get("name"))
+            tshort = str(rec.get("team") or "").strip().upper()
+            pos_str = str(rec.get("position") or "").strip().upper()
 
-        pid = None
-        for id_k in ("fpl_id", "element", "element_id", "id", "player_id", "_key_id"):
-            val = rec.get(id_k)
-            if val is not None and str(val).isdigit() and int(val) in players_by_id:
-                pid = int(val)
-                break
-        if pid is None:
-            for nk in ("web_name", "name", "player_name"):
-                nv = rec.get(nk)
-                if isinstance(nv, str) and nv.lower() in name_to_id:
-                    pid = name_to_id[nv.lower()]
-                    break
-        if pid is None:
+            pid = (
+                by_name_team.get((nm, tshort))
+                or by_full_team.get((nm, tshort))
+                or by_second_team.get((nm, tshort))
+                or by_name_pos.get((nm, pos_str))
+                or (by_name_only[nm][0] if len(by_name_only.get(nm, [])) == 1 else None)
+            )
+            if pid and 0.0 <= float(pr_pts) <= 30.0:
+                xpts[pid] = round(float(pr_pts), 2)
+
+    # Dữ liệu dự phóng cấp CLB của Solio để tăng độ chuẩn cho nhóm cầu thủ ngoài Top list
+    team_proj = {}
+    for key in ("bestCleanSheets", "bestAttackingFixtures"):
+        items = raw_json.get(key)
+        if not isinstance(items, list):
             continue
+        for rec in items:
+            if not isinstance(rec, dict):
+                continue
+            tid = team_id_by_key.get(_norm_txt(rec.get("team")))
+            if not tid:
+                continue
+            entry = team_proj.setdefault(tid, {})
+            if isinstance(rec.get("csProb"), (int, float)):
+                entry["cs_prob"] = float(rec["csProb"])
+            if isinstance(rec.get("prGoalsFor"), (int, float)):
+                entry["pr_gf"] = float(rec["prGoalsFor"])
+            if isinstance(rec.get("prGoalsAgainst"), (int, float)):
+                entry["pr_ga"] = float(rec["prGoalsAgainst"])
 
-        xp_val = None
-        for k in gw_keys:
-            if k in rec:
-                v = rec[k]
-                if isinstance(v, dict):
-                    for sub_k in ("xpts", "xp", "pts", "points", "expected_points", "ep", "mean"):
-                        xp_val = parse_float(v.get(sub_k))
-                        if xp_val is not None:
-                            break
-                else:
-                    xp_val = parse_float(v)
-                if xp_val is not None:
-                    break
-
-        if xp_val is None:
-            for nest_k in ("predictions", "projections", "gws", "gameweeks", "xpts", "points", "data"):
-                nested = rec.get(nest_k)
-                if isinstance(nested, dict):
-                    for k in gw_keys:
-                        if k in nested:
-                            v = nested[k]
-                            if isinstance(v, dict):
-                                for sub_k in ("xpts", "xp", "pts", "points", "expected_points", "mean"):
-                                    xp_val = parse_float(v.get(sub_k))
-                                    if xp_val is not None:
-                                        break
-                            else:
-                                xp_val = parse_float(v)
-                            if xp_val is not None:
-                                break
-                elif isinstance(nested, list):
-                    for item in nested:
-                        if isinstance(item, dict):
-                            igw = item.get("gw") or item.get("gameweek") or item.get("event")
-                            if igw is not None and str(igw) == gw_str:
-                                for sub_k in ("xpts", "xp", "pts", "points", "expected_points", "mean"):
-                                    xp_val = parse_float(item.get(sub_k))
-                                    if xp_val is not None:
-                                        break
-                                if xp_val is not None:
-                                    break
-                    if xp_val is None and meta_gw is not None:
-                        offset = target_gw - meta_gw
-                        if 0 <= offset < len(nested):
-                            xp_val = parse_float(nested[offset])
-                if xp_val is not None:
-                    break
-
-        if xp_val is None and meta_gw == target_gw:
-            for flat_k in ("xpts", "xp", "expected_points", "pts", "ep", "predicted_points"):
-                xp_val = parse_float(rec.get(flat_k))
-                if xp_val is not None:
-                    break
-
-        if xp_val is not None and 0.0 <= xp_val <= 30.0:
-            xpts[pid] = round(xp_val, 2)
-
-    return xpts
+    return xpts, team_proj
 
 
-def build_fallback_xpts(bs_data, fixtures):
-    """Mô hình xPts dự phòng từ FPL API (xG90, xA90, xGC90, strength sân nhà/khách + ep_this)."""
+def build_fallback_xpts(bs_data, fixtures, solio_team_proj=None):
+    """Mô hình xPts cho các cầu thủ không nằm trong các bảng Top của Solio (tận dụng csProb & prGoals của Solio)."""
+    solio_team_proj = solio_team_proj or {}
     teams = {t["id"]: t for t in bs_data["teams"]}
     team_fx = defaultdict(list)
     for fx in fixtures:
@@ -266,13 +250,15 @@ def build_fallback_xpts(bs_data, fixtures):
 
         chance = p.get("chance_of_playing_this_round")
         p_play = 0.0 if p["status"] in ("i", "s", "u", "n") else ((chance / 100.0) if chance is not None else 1.0)
-        starts = max(p.get("starts", 0), 1)
-        avg_min = min(90.0, p.get("minutes", 0) / starts) if p.get("minutes", 0) > 0 else 0.0
+        starts = p.get("starts", 0)
+        mins = p.get("minutes", 0)
+        avg_min = min(90.0, mins / starts) if starts > 0 else (min(60.0, mins) if mins > 0 else 0.0)
         min_factor = avg_min / 90.0
 
         xg90 = float(p.get("expected_goals_per_90") or 0.0)
         xa90 = float(p.get("expected_assists_per_90") or 0.0)
         xgc90 = float(p.get("expected_goals_conceded_per_90") or 1.4)
+        st_proj = solio_team_proj.get(tid, {})
 
         total_xp = 0.0
         for opp_id, is_home in fxs:
@@ -280,10 +266,16 @@ def build_fallback_xpts(bs_data, fixtures):
             att_r = (ts["strength_attack_home"] / max(to["strength_defence_away"], 1)) if is_home else (ts["strength_attack_away"] / max(to["strength_defence_home"], 1))
             def_r = (to["strength_attack_away"] / max(ts["strength_defence_home"], 1)) if is_home else (to["strength_attack_home"] / max(ts["strength_defence_away"], 1))
 
-            exp_g = xg90 * min_factor * (att_r ** 0.8)
-            exp_a = xa90 * min_factor * (att_r ** 0.8)
-            exp_gc = max(0.3, xgc90 * (def_r ** 0.8))
-            p_cs = math.exp(-exp_gc) if avg_min >= 55 else 0.0
+            gf_boost = (st_proj["pr_gf"] / 1.45) if ("pr_gf" in st_proj and len(fxs) == 1) else (att_r ** 0.8)
+            exp_g = xg90 * min_factor * gf_boost
+            exp_a = xa90 * min_factor * gf_boost
+
+            if "cs_prob" in st_proj and len(fxs) == 1:
+                p_cs = st_proj["cs_prob"] if avg_min >= 55 else 0.0
+                exp_gc = st_proj.get("pr_ga", max(0.3, xgc90 * (def_r ** 0.8)))
+            else:
+                exp_gc = max(0.3, xgc90 * (def_r ** 0.8))
+                p_cs = math.exp(-exp_gc) if avg_min >= 55 else 0.0
 
             app_pts = 2.0 if avg_min >= 58 else (1.0 if avg_min > 0 else 0.0)
             bonus_est = exp_g * 1.1 + exp_a * 0.6 + p_cs * (0.4 if pos <= 2 else 0.0)
@@ -293,45 +285,44 @@ def build_fallback_xpts(bs_data, fixtures):
             total_xp += max(0.0, match_xp) * p_play
 
         ep_this = float(p.get("ep_this") or 0.0)
-        xpts_map[pid] = round(0.7 * total_xp + 0.3 * ep_this, 2) if ep_this > 0 else round(total_xp, 2)
+        xpts_map[pid] = round(0.55 * total_xp + 0.45 * ep_this, 2) if ep_this > 0 else round(total_xp, 2)
 
     return xpts_map
 
 
 def load_xpts(bs_data, fixtures, gw, players_by_id, force_refresh_solio=False):
-    fallback = build_fallback_xpts(bs_data, fixtures)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_candidates = [CACHE_DIR / f"solio_gw{gw}.json", Path(f"solio_gw{gw}.json")]
+    solio_xpts, solio_team_proj = {}, {}
     source_label = "FPL Model"
-    solio_xpts = {}
 
     if not force_refresh_solio:
         for cf in cache_candidates:
             if cf.exists():
                 try:
                     raw = json.loads(cf.read_text(encoding="utf-8"))
-                    solio_xpts = extract_solio_xpts(raw, gw, players_by_id)
-                    if len(solio_xpts) >= 100:
-                        source_label = "Solio Analytics"
+                    solio_xpts, solio_team_proj = extract_solio_xpts(raw, gw, bs_data)
+                    if len(solio_xpts) >= 5:
+                        source_label = f"Solio Analytics ({len(solio_xpts)} top + FPL Model)"
                         break
                 except Exception as e:
                     print(f"[Cảnh báo] Lỗi đọc cache {cf}: {e}")
 
-    if len(solio_xpts) < 100:
+    if len(solio_xpts) < 5:
         try:
             resp = requests.get(SOLIO_URL, headers=HEADERS, timeout=20)
             if resp.status_code == 200:
                 raw = resp.json()
-                parsed = extract_solio_xpts(raw, gw, players_by_id)
-                if len(parsed) >= 100:
-                    solio_xpts = parsed
+                parsed_p, parsed_t = extract_solio_xpts(raw, gw, bs_data)
+                if len(parsed_p) >= 5:
+                    solio_xpts, solio_team_proj = parsed_p, parsed_t
                     out_cf = CACHE_DIR / f"solio_gw{gw}.json"
                     out_cf.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
-                    source_label = "Solio Analytics"
+                    source_label = f"Solio Analytics ({len(solio_xpts)} top + FPL Model)"
         except Exception as e:
             print(f"[Cảnh báo] Không kết nối được Solio Analytics ({e}).")
 
-    merged = dict(fallback)
+    merged = build_fallback_xpts(bs_data, fixtures, solio_team_proj=solio_team_proj)
     merged.update(solio_xpts)
     return merged, source_label
 

@@ -663,7 +663,21 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
   }}
   .feed-controls {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
   .feed-select {{ width: auto; min-width: 170px; font-size: 12px; padding: 5px 8px; }}
-  .feed-list {{ max-height: 350px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 4px; }}
+  .feed-list {{
+    max-height: 620px; overflow-y: auto; display: flex; flex-direction: column;
+    gap: 6px; padding-right: 8px;
+    scrollbar-width: thin; scrollbar-color: #64748b #0f172a;
+  }}
+  .feed-list.expanded {{ max-height: 1150px; }}
+  .feed-list::-webkit-scrollbar {{ width: 8px; }}
+  .feed-list::-webkit-scrollbar-track {{ background: #0f172a; border-radius: 8px; }}
+  .feed-list::-webkit-scrollbar-thumb {{ background: #64748b; border-radius: 8px; }}
+  .feed-list::-webkit-scrollbar-thumb:hover {{ background: #94a3b8; }}
+  .feed-item {{
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+    background: #0f172a; border: 1px solid #334155; border-radius: 9px;
+    padding: 7px 11px; transition: border-color 0.15s;
+  }}
   .feed-item {{
     display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
     background: #0f172a; border: 1px solid #334155; border-radius: 9px;
@@ -819,11 +833,11 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
   </div>
 
   <!-- 3. LIVE EVENTS FEED (SỰ KIỆN ẢNH HƯỞNG 11 CẶP ĐẤU) -->
-  <div class="feed-box" id="eventsFeedSection">
-    <div class="feed-head">
+<div class="feed-head">
       <div style="display:flex; align-items:center; gap:8px;">
         <span style="font-size:16px;">⚡</span>
         <h2 style="margin:0;">Live Events Feed — Diễn biến ảnh hưởng 11 cặp đấu</h2>
+        <span id="feedCountBadge" class="rem"></span>
       </div>
       <div class="feed-controls">
         <select id="feedGameFilter" class="feed-select" onchange="renderEventsFeed()"></select>
@@ -835,10 +849,9 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
           <input type="checkbox" id="feedShowBonus" onchange="renderEventsFeed()">
           Hiện biến động Bonus (BPS) &amp; Mất CS
         </label>
+        <button class="btn btn-reset" id="feedExpandBtn" onclick="toggleFeedHeight()">↕️ Mở rộng</button>
       </div>
     </div>
-    <div class="feed-list" id="feedList"></div>
-  </div>
 
   <!-- 4. CẢNH BÁO ĐỐI THỦ PHẢN CÔNG (ĐẨY XUỐNG DƯỚI) -->
   <div id="oppAlertBox"></div>
@@ -892,6 +905,7 @@ const DATA = {payload};
 const POS_MAP = {{ 1: 'GKP', 2: 'DEF', 3: 'MID', 4: 'FWD' }};
 const STORAGE_SUBS_KEY = `fpl_confirmed_subs_v2_gw${{DATA.gw}}`;
 const STORAGE_EVT_TIME_KEY = `fpl_evt_times_gw${{DATA.gw}}`;
+const STORAGE_EVT_LIST_KEY = `fpl_evt_list_gw${{DATA.gw}}`;
 
 let currentFixtures = DATA.fixtures || [];
 let currentLive = DATA.live || {{}};
@@ -902,6 +916,10 @@ let computedOppSubs = [];
 let baseEvLive = 0;
 
 let realtimeEvents = [];
+try {{
+  realtimeEvents = JSON.parse(localStorage.getItem(STORAGE_EVT_LIST_KEY) || '[]')
+    .map(e => ({{ ...e, isNew: false }}));
+}} catch (e) {{}}
 let eventTimeCache = {{}};
 try {{ eventTimeCache = JSON.parse(localStorage.getItem(STORAGE_EVT_TIME_KEY) || '{{}}'); }} catch (e) {{}}
 
@@ -1216,8 +1234,11 @@ function detectRealtimeDiffs(oldFxs, newFxs, oldLive, newLive, oldCtx, newCtx) {
     }}
   }});
 
-  if (realtimeEvents.length > 80) realtimeEvents = realtimeEvents.slice(0, 80);
-  try {{ localStorage.setItem(STORAGE_EVT_TIME_KEY, JSON.stringify(eventTimeCache)); }} catch (e) {{}}
+  if (realtimeEvents.length > 300) realtimeEvents = realtimeEvents.slice(0, 300);
+  try {{
+    localStorage.setItem(STORAGE_EVT_TIME_KEY, JSON.stringify(eventTimeCache));
+    localStorage.setItem(STORAGE_EVT_LIST_KEY, JSON.stringify(realtimeEvents));
+  }} catch (e) {{}}
 }}
 
 async function pollLiveNow(manual = false) {{
@@ -1379,6 +1400,14 @@ function renderFeedGameOptions() {{
   sel.value = opts.some(o => o.includes(`value="${{prev}}"`)) ? prev : 'all';
 }}
 
+function toggleFeedHeight() {{
+  const el = document.getElementById('feedList');
+  const btn = document.getElementById('feedExpandBtn');
+  if (!el || !btn) return;
+  const expanded = el.classList.toggle('expanded');
+  btn.textContent = expanded ? '↕️ Thu gọn' : '↕️ Mở rộng';
+}}
+
 function renderEventsFeed() {{
   const listEl = document.getElementById('feedList');
   if (!listEl) return;
@@ -1395,6 +1424,9 @@ function renderEventsFeed() {{
     if (impactOnly && !ev.hasImpact) return false;
     return true;
   }});
+
+  const badge = document.getElementById('feedCountBadge');
+  if (badge) badge.textContent = `(${{events.length}} sự kiện)`;
 
   if (!events.length) {{
     listEl.innerHTML = '<div class="rem" style="padding:12px 4px;">Chưa có sự kiện nào khớp bộ lọc hiện tại.</div>';

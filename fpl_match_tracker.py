@@ -1383,6 +1383,7 @@ async function pollLiveNow(manual = false, forceOnce = false) {{
 
     currentFixtures = nextFxs;
     currentLive = nextLive;
+    hasPolledWorker = true;
     lastPollError = '';
     nextPollAt = Date.now() + (DATA.poll_seconds || 45) * 1000;
     recomputeAllTeams();
@@ -1395,7 +1396,7 @@ async function pollLiveNow(manual = false, forceOnce = false) {{
   }} finally {{
     isPolling = false;
     if (btn) {{ btn.disabled = false; btn.textContent = '🔄 Làm mới ngay'; }}
-    updateLiveStatusIndicator();
+    syncLiveTimers();
   }}
 }}
 
@@ -2584,12 +2585,42 @@ function renderSubs(list, headId, bodyId, choicesMap, isOpp, isFinalView) {{
   }}
 }}
 
-/* ================= AUTO POLLING 45s ĐẢM BẢO TRONG GIỜ THI ĐẤU ================= */
+/* ================= AUTO POLLING 45s CHỈ KHI CÓ TRẬN ĐANG ĐÁ ================= */
+let hasPolledWorker = false;
+let liveTickTimer = null;
+let wakeUpTimer = null;
+
 function isWithinMatchWindow() {{
   if (currentGwFinished) return false;
-  if (currentFixtures.some(f => f.st && !f.fin)) return true;
   const now = Date.now();
-  return (DATA.live_windows || []).some(([s, e]) => now >= s && now <= e);
+  return currentFixtures.some(f => {{
+    if (f.fp || f.fin) return false;
+    // 1. Trận đã bắt đầu và chưa hết giờ (giới hạn tối đa 4h tránh treo nếu trận bị hoãn giữa chừng)
+    if (f.st) {{
+      return !f.ko || now <= f.ko + 4 * 60 * 60 * 1000;
+    }}
+    // 2. Chưa có cờ started: chỉ kích hoạt khi đã tới giờ khai cuộc
+    //    (lần đầu mở trang kiểm tra luôn để đồng bộ từ HTML tĩnh; sau đó chỉ đợi tối đa 20p nếu trận bị trễ)
+    if (f.ko > 0 && now >= f.ko) {{
+      return !hasPolledWorker || now <= f.ko + 20 * 60 * 1000;
+    }}
+    return false;
+  }});
+}}
+
+function getNextUpcomingFixture() {{
+  const now = Date.now();
+  const upcoming = currentFixtures
+    .filter(f => !f.st && !f.fp && !f.fin && f.ko > now)
+    .sort((a, b) => a.ko - b.ko);
+  return upcoming.length ? upcoming[0] : null;
+}}
+
+function fmtShortKickoff(ms) {{
+  const d = new Date(ms);
+  const t = d.toLocaleTimeString('vi-VN', {{ hour: '2-digit', minute: '2-digit', hour12: false }});
+  const day = d.toLocaleDateString('vi-VN', {{ day: '2-digit', month: '2-digit' }});
+  return `${{t}} ${{day}}`;
 }}
 
 function updateLiveStatusIndicator() {{
@@ -2609,10 +2640,50 @@ function updateLiveStatusIndicator() {{
       const secLeft = nextPollAt > Date.now() ? Math.ceil((nextPollAt - Date.now()) / 1000) : DATA.poll_seconds;
       el.innerHTML = `<span style="color:#4ade80;">• Live tự động mỗi ${{DATA.poll_seconds}}s (cập nhật sau ${{secLeft}}s)</span>`;
     }} else {{
-      el.innerHTML = `<span style="color:#94a3b8;">• Live tự động: Sẵn sàng khi bóng lăn</span>`;
+      const nextFx = getNextUpcomingFixture();
+      if (nextFx) {{
+        const hc = DATA.clubs[String(nextFx.h)]?.s || '';
+        const ac = DATA.clubs[String(nextFx.a)]?.s || '';
+        el.innerHTML = `<span style="color:#94a3b8;">• Đang tạm nghỉ — tự bật Live lúc <b>${{fmtShortKickoff(nextFx.ko)}}</b> (${{hc}} vs ${{ac}})</span>`;
+      }} else {{
+        el.innerHTML = `<span style="color:#94a3b8;">• Đang tạm nghỉ (chưa có trận diễn ra)</span>`;
+      }}
     }}
   }} else {{
     el.innerHTML = `<span style="color:#94a3b8;">• Chế độ cập nhật định kỳ</span>`;
+  }}
+}}
+
+function syncLiveTimers() {{
+  if (liveTickTimer) {{ clearInterval(liveTickTimer); liveTickTimer = null; }}
+  if (wakeUpTimer) {{ clearTimeout(wakeUpTimer); wakeUpTimer = null; }}
+  updateLiveStatusIndicator();
+  if (currentGwFinished || !DATA.worker_url) return;
+
+  if (isWithinMatchWindow()) {{
+    if (!nextPollAt || nextPollAt < Date.now()) {{
+      nextPollAt = Date.now() + (DATA.poll_seconds || 45) * 1000;
+    }}
+    liveTickTimer = setInterval(() => {{
+      if (currentGwFinished || !isWithinMatchWindow()) {{
+        syncLiveTimers();
+        return;
+      }}
+      updateLiveStatusIndicator();
+      if (document.visibilityState === 'visible' && nextPollAt > 0 && Date.now() >= nextPollAt) {{
+        pollLiveNow(false, false);
+      }}
+    }}, 1000);
+  }} else {{
+    // Ngủ đông hoàn toàn — đặt 1 hẹn giờ duy nhất để thức dậy đúng giờ bóng lăn trận kế tiếp
+    const nextFx = getNextUpcomingFixture();
+    if (nextFx) {{
+      const waitMs = Math.max(5000, Math.min(nextFx.ko - Date.now() + 2000, 30 * 60 * 1000));
+      wakeUpTimer = setTimeout(() => {{
+        if (isWithinMatchWindow()) pollLiveNow(false, false);
+        else syncLiveTimers();
+      }}, waitMs);
+    }}
   }}
 }}
 
@@ -2620,21 +2691,17 @@ function startLiveEngine() {{
   updateLiveStatusIndicator();
   if (currentGwFinished || !DATA.worker_url) return;
 
-  // Luôn kéo điểm mới nhất 1 lần ngay khi mở trang
-  pollLiveNow(false, true);
-
-  // Đếm ngược & tự kích hoạt mỗi 45 giây khi đang trong giờ thi đấu
-  setInterval(() => {{
-    if (currentGwFinished) return;
-    updateLiveStatusIndicator();
-    if (document.visibilityState === 'visible' && isWithinMatchWindow() && nextPollAt > 0 && Date.now() >= nextPollAt) {{
-      pollLiveNow(false, false);
-    }}
-  }}, 1000);
+  // Chỉ gọi Worker ngay lúc mở trang nếu ĐANG có trận diễn ra
+  if (isWithinMatchWindow()) {{
+    pollLiveNow(false, true);
+  }} else {{
+    syncLiveTimers();
+  }}
 
   document.addEventListener('visibilitychange', () => {{
-    if (document.visibilityState === 'visible' && isWithinMatchWindow()) {{
-      pollLiveNow(false, false);
+    if (document.visibilityState === 'visible') {{
+      if (isWithinMatchWindow()) pollLiveNow(false, false);
+      else syncLiveTimers();
     }}
   }});
 }}

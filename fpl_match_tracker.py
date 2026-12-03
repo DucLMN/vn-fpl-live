@@ -3,6 +3,7 @@ import math
 import os
 import re
 import sys
+import unicodedata
 import webbrowser
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -18,10 +19,12 @@ OUTPUT_HTML = Path("index.html")
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "DucLMN/vn-fpl-live")
 GITHUB_BRANCH = "main"
 
-# Dán link Cloudflare Worker của bạn vào đây để bật chế độ Live 45 giây thực sự:
-# Ví dụ: WORKER_URL = "https://fpl-live-proxy.minhduc-ttvt.workers.dev/"
-WORKER_URL = os.environ.get("https://fpl-live-proxy.minhduc-ttvt.workers.dev/", "").strip()
-LIVE_POLL_SECONDS = 45                       # Chu kỳ cập nhật điểm & Events Feed (giây)
+# Link Cloudflare Worker proxy để trình duyệt tự cập nhật Live mỗi 45 giây
+WORKER_URL = os.environ.get(
+    "FPL_WORKER_URL",
+    "https://fpl-live-proxy.minhduc-ttvt.workers.dev",
+).strip().rstrip("/")
+LIVE_POLL_SECONDS = 45
 
 TARGET_GW = None                             # None = tự lấy vòng hiện tại (is_current)
 MAX_VN_SUBS = 2                              # Số quyền thay dự bị tối đa của Vietnam Team
@@ -118,9 +121,6 @@ def read_excel(filepath):
     return matches, vn_subs, opp_subs
 
 
-import unicodedata
-
-
 def _norm_txt(s):
     if not s:
         return ""
@@ -130,14 +130,7 @@ def _norm_txt(s):
 
 
 def extract_solio_xpts(raw_json, target_gw, bs_data):
-    """
-    Đọc chính xác schema thực tế của Solio Analytics (/api/data/latest.json):
-    - Kiểm tra đúng raw_json["gameweek"] == target_gw (không lấy nhầm vòng sau)
-    - Gom toàn bộ cầu thủ từ các bảng topProjected, topCaptains, topDifferentials,
-      topGoals, topAssists, topBonus, topDefCon, topTransfersIn, topTransfersOut
-      (lấy trường prPoints, khớp theo tên + mã CLB để tránh trùng họ như 2 cầu thủ tên Palmer)
-    - Gom thêm csProb / prGoalsFor / prGoalsAgainst theo CLB từ bestCleanSheets & bestAttackingFixtures
-    """
+    """Đọc schema thực tế của Solio Analytics (/api/data/latest.json) theo đúng target_gw."""
     if not isinstance(raw_json, dict):
         return {}, {}
 
@@ -151,10 +144,7 @@ def extract_solio_xpts(raw_json, target_gw, bs_data):
         team_id_by_key[_norm_txt(t["short_name"])] = t["id"]
         team_id_by_key[_norm_txt(t["name"])] = t["id"]
 
-    by_name_team = {}
-    by_second_team = {}
-    by_full_team = {}
-    by_name_pos = {}
+    by_name_team, by_second_team, by_full_team, by_name_pos = {}, {}, {}, {}
     by_name_only = defaultdict(list)
 
     for p in bs_data["elements"]:
@@ -205,7 +195,6 @@ def extract_solio_xpts(raw_json, target_gw, bs_data):
             if pid and 0.0 <= float(pr_pts) <= 30.0:
                 xpts[pid] = round(float(pr_pts), 2)
 
-    # Dữ liệu dự phóng cấp CLB của Solio để tăng độ chuẩn cho nhóm cầu thủ ngoài Top list
     team_proj = {}
     for key in ("bestCleanSheets", "bestAttackingFixtures"):
         items = raw_json.get(key)
@@ -229,7 +218,7 @@ def extract_solio_xpts(raw_json, target_gw, bs_data):
 
 
 def build_fallback_xpts(bs_data, fixtures, solio_team_proj=None):
-    """Mô hình xPts cho các cầu thủ không nằm trong các bảng Top của Solio (tận dụng csProb & prGoals của Solio)."""
+    """Mô hình xPts cho các cầu thủ ngoài các bảng Top của Solio (tận dụng csProb & prGoals của Solio)."""
     solio_team_proj = solio_team_proj or {}
     teams = {t["id"]: t for t in bs_data["teams"]}
     team_fx = defaultdict(list)
@@ -290,7 +279,7 @@ def build_fallback_xpts(bs_data, fixtures, solio_team_proj=None):
     return xpts_map
 
 
-def load_xpts(bs_data, fixtures, gw, players_by_id, force_refresh_solio=False):
+def load_xpts(bs_data, fixtures, gw, force_refresh_solio=False):
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_candidates = [CACHE_DIR / f"solio_gw{gw}.json", Path(f"solio_gw{gw}.json")]
     solio_xpts, solio_team_proj = {}, {}
@@ -419,9 +408,9 @@ def get_fpl_context(gw_override=None, explicit_excel=None, force_refresh_solio=F
     if gw_finished:
         xpts_map, xpts_source = {}, "Chung cuộc"
     else:
-        xpts_map, xpts_source = load_xpts(bs, fixtures, gw, players, force_refresh_solio=force_refresh_solio)
+        xpts_map, xpts_source = load_xpts(bs, fixtures, gw, force_refresh_solio=force_refresh_solio)
 
-    # Khung giờ thi đấu (từ lúc khai cuộc -> +3 tiếng) cho auto-poll
+    # Khung giờ thi đấu [khai cuộc - 5p, khai cuộc + 3.5h] cho auto-poll
     raw_windows = []
     for fx in fixtures:
         if fx.get("finished"):
@@ -430,7 +419,10 @@ def get_fpl_context(gw_override=None, explicit_excel=None, force_refresh_solio=F
         if ko:
             try:
                 dt_ko = datetime.fromisoformat(ko.replace("Z", "+00:00"))
-                raw_windows.append([int(dt_ko.timestamp() * 1000), int((dt_ko + timedelta(hours=3)).timestamp() * 1000)])
+                raw_windows.append([
+                    int((dt_ko - timedelta(minutes=5)).timestamp() * 1000),
+                    int((dt_ko + timedelta(hours=3, minutes=30)).timestamp() * 1000),
+                ])
             except Exception:
                 pass
     raw_windows.sort()
@@ -441,7 +433,6 @@ def get_fpl_context(gw_override=None, explicit_excel=None, force_refresh_solio=F
         else:
             live_windows.append([s_ms, e_ms])
 
-    # Đóng gói dữ liệu cầu thủ gọn cho JS: [name, pos, team_id, cost, photo_code, xpts]
     players_compact = {
         str(pid): [p["name"], p["pos"], p["team"], p["cost"], p["photo_code"], round(xpts_map.get(pid, 2.5), 2)]
         for pid, p in players.items()
@@ -517,7 +508,7 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
     payload = json.dumps({
         "gw": gw,
         "build_id": build_id,
-        "worker_url": WORKER_URL.rstrip("/"),
+        "worker_url": WORKER_URL,
         "poll_seconds": LIVE_POLL_SECONDS,
         "fpl_current_gw": gw_meta["fpl_current_gw"],
         "gw_finished": gw_meta["gw_finished"],
@@ -562,6 +553,7 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="fpl-build" content="{build_id}">
 <title>{page_title}</title>
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
 <style>
   * {{ box-sizing: border-box; }}
   body {{ font-family: Inter, Segoe UI, Arial, sans-serif; background: #0f172a; color: #e2e8f0; margin: 16px; }}
@@ -635,8 +627,8 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
   .btn-github {{ background: #7c3aed; }}
   .btn-github:hover {{ background: #6d28d9; }}
   .btn-active {{ background: #16a34a; }}
-  .btn-copy {{ background: #0d9488; }}
-  .btn-copy:hover {{ background: #0f766e; }}
+  .btn-snap {{ background: #0d9488; }}
+  .btn-snap:hover {{ background: #0f766e; }}
   .btn-reset {{ background: #475569; }}
   .btn-reset:hover {{ background: #334155; }}
   .btn-refresh {{ background: #0284c7; padding: 4px 10px; font-size: 11.5px; }}
@@ -651,7 +643,7 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
   .grid2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }}
   @media (max-width: 1100px) {{ .grid2 {{ grid-template-columns: 1fr; }} }}
 
-  /* ===== LIVE EVENTS FEED (Phong cách LiveFPL) ===== */
+  /* ===== LIVE EVENTS FEED (Phong cách LiveFPL — Gộp Bàn thắng + Kiến tạo) ===== */
   .feed-box {{
     background: #1e293b; border: 1px solid #334155; border-radius: 12px;
     padding: 14px 16px; margin-bottom: 18px;
@@ -662,12 +654,21 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
     border-bottom: 1px solid #334155;
   }}
   .feed-controls {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
-  .feed-select {{ width: auto; min-width: 170px; font-size: 12px; padding: 5px 8px; }}
-  .feed-list {{ max-height: 350px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 4px; }}
+  .feed-select {{ width: auto; min-width: 175px; font-size: 12px; padding: 5px 8px; }}
+  .feed-list {{
+    max-height: 620px; overflow-y: auto; display: flex; flex-direction: column;
+    gap: 6px; padding-right: 8px;
+    scrollbar-width: thin; scrollbar-color: #64748b #0f172a;
+  }}
+  .feed-list.expanded {{ max-height: 1150px; }}
+  .feed-list::-webkit-scrollbar {{ width: 8px; }}
+  .feed-list::-webkit-scrollbar-track {{ background: #0f172a; border-radius: 8px; }}
+  .feed-list::-webkit-scrollbar-thumb {{ background: #64748b; border-radius: 8px; }}
+  .feed-list::-webkit-scrollbar-thumb:hover {{ background: #94a3b8; }}
   .feed-item {{
     display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
     background: #0f172a; border: 1px solid #334155; border-radius: 9px;
-    padding: 9px 12px; transition: border-color 0.15s;
+    padding: 7px 11px; transition: border-color 0.15s;
   }}
   .feed-item.impact-pos {{ border-left: 4px solid #22c55e; }}
   .feed-item.impact-neg {{ border-left: 4px solid #ef4444; }}
@@ -685,6 +686,7 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
   .fi-bonus {{ background: #581c87; color: #e9d5ff; }}
   .fi-score {{ background: #334155; color: #f8fafc; }}
   .feed-title {{ font-size: 13.5px; font-weight: 700; color: #f8fafc; }}
+  .feed-assist-sub {{ color: #93c5fd; font-weight: 600; }}
   .feed-meta {{ font-size: 11.5px; color: #94a3b8; margin-top: 2px; }}
   .feed-impacts {{ display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; max-width: 48%; }}
   @media (max-width: 720px) {{
@@ -695,6 +697,40 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
   .imp-vn {{ background: #14532d; color: #86efac; border: 1px solid #22c55e; }}
   .imp-opp {{ background: #7f1d1d; color: #fecaca; border: 1px solid #ef4444; }}
   .imp-neu {{ background: #334155; color: #cbd5e1; }}
+
+  /* ===== MODAL XEM & TẢI ẢNH TỔNG HỢP ===== */
+  .snap-backdrop {{
+    display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.72);
+    backdrop-filter: blur(3px); z-index: 10000; align-items: center; justify-content: center; padding: 16px;
+  }}
+  .snap-backdrop.open {{ display: flex; }}
+  .snap-modal {{
+    background: #1e293b; border: 1px solid #475569; border-radius: 14px;
+    width: min(1020px, 100%); max-height: calc(100vh - 32px);
+    display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+  }}
+  .snap-head {{
+    display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 12px 16px; border-bottom: 1px solid #334155; background: #0f172a;
+  }}
+  .snap-body {{ overflow: auto; padding: 14px; text-align: center; background: #0b1120; }}
+  .snap-body img {{ max-width: 100%; height: auto; border-radius: 8px; border: 1px solid #334155; }}
+  .snap-note {{ font-size: 12px; color: #94a3b8; margin-top: 8px; }}
+
+  /* Khung dựng ảnh ẩn (rộng cố định 1120px để ảnh chụp sắc nét trên cả điện thoại lẫn PC) */
+  #exportStage {{
+    position: fixed; left: -99999px; top: 0; width: 1120px;
+    background: #0f172a; color: #e2e8f0; padding: 18px 20px;
+    font-family: Inter, Segoe UI, Arial, sans-serif;
+  }}
+  #exportStage .exp-header {{
+    display: flex; justify-content: space-between; align-items: center;
+    background: #1e293b; border: 1px solid #334155; border-radius: 10px;
+    padding: 12px 16px; margin-bottom: 12px;
+  }}
+  #exportStage table {{ margin-bottom: 0; font-size: 13px; }}
+  #exportStage th, #exportStage td {{ padding: 7px 9px; }}
 
   .live-toast {{
     display: none; position: fixed; right: 18px; bottom: 18px; z-index: 9990;
@@ -797,7 +833,7 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
   <div class="summary" id="summary"></div>
   <div id="confirmBanner" class="confirm-banner"></div>
 
-  <!-- 2. ƯU TIÊN HÀNG ĐẦU: BẢNG ĐỐI CHIẾU 11 CẶP ĐẤU CHÍNH THỨC -->
+  <!-- 2. BẢNG ĐỐI CHIẾU 11 CẶP ĐẤU CHÍNH THỨC -->
   <div class="section-bar">
     <h2 id="mainTableTitle">Bảng Đối chiếu 11 Cặp Đấu Chính Thức — GW{gw}</h2>
     <div class="toolbar-actions">
@@ -806,24 +842,25 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
         Xem nhanh khi rê chuột vào 🔍 Soi
       </label>
       <button class="btn btn-confirm" id="confirmBtn" onclick="confirmSubstitutions()">✅ Xác nhận thay dự bị</button>
-      <button class="btn btn-copy" id="copyBtn" onclick="copyReport()">📋 Copy báo cáo gửi nhóm</button>
+      <button class="btn btn-snap" id="snapBtn" onclick="captureSummaryImage()">📸 Tổng hợp</button>
       <button class="btn btn-reset" id="resetBtn" onclick="resetSubs()">Khôi phục đội hình gốc</button>
       <button class="btn btn-reset hidden" id="editFinalBtn" onclick="toggleEditFinalSubs()">🔧 Sửa thay người</button>
     </div>
   </div>
   <div class="table-wrap">
-    <table>
+    <table id="mainMatchTable">
       <thead id="matchHead"></thead>
       <tbody id="matchBody"></tbody>
     </table>
   </div>
 
-  <!-- 3. LIVE EVENTS FEED (SỰ KIỆN ẢNH HƯỞNG 11 CẶP ĐẤU) -->
+  <!-- 3. LIVE EVENTS FEED (GỘP BÀN THẮNG + KIẾN TẠO NHƯ LIVEFPL) -->
   <div class="feed-box" id="eventsFeedSection">
     <div class="feed-head">
-      <div style="display:flex; align-items:center; gap:8px;">
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
         <span style="font-size:16px;">⚡</span>
         <h2 style="margin:0;">Live Events Feed — Diễn biến ảnh hưởng 11 cặp đấu</h2>
+        <span id="feedCountBadge" class="rem"></span>
       </div>
       <div class="feed-controls">
         <select id="feedGameFilter" class="feed-select" onchange="renderEventsFeed()"></select>
@@ -835,15 +872,16 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
           <input type="checkbox" id="feedShowBonus" onchange="renderEventsFeed()">
           Hiện biến động Bonus (BPS) &amp; Mất CS
         </label>
+        <button class="btn btn-reset" id="feedExpandBtn" onclick="toggleFeedHeight()">↕️ Mở rộng</button>
       </div>
     </div>
     <div class="feed-list" id="feedList"></div>
   </div>
 
-  <!-- 4. CẢNH BÁO ĐỐI THỦ PHẢN CÔNG (ĐẨY XUỐNG DƯỚI) -->
+  <!-- 4. CẢNH BÁO ĐỐI THỦ PHẢN CÔNG -->
   <div id="oppAlertBox"></div>
 
-  <!-- 5. TƯ VẤN TOP 5 PHƯƠNG ÁN THAY DỰ BỊ TỐI ƯU (ĐẨY XUỐNG DƯỚI) -->
+  <!-- 5. TOP 5 PHƯƠNG ÁN THAY DỰ BỊ VN TỐI ƯU -->
   <div class="plan-box" id="topPlansSection">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
       <div style="font-weight:700; color:#93c5fd; font-size:14.5px;" id="topPlansTitle">Top 5 Phương án Thay Dự bị VN Tối ưu</div>
@@ -883,6 +921,25 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
     </div>
   </div>
 
+  <!-- Khung dựng ảnh ẩn & Modal xem ảnh Tổng hợp -->
+  <div id="exportStage"></div>
+  <div id="snapBackdrop" class="snap-backdrop" onclick="if(event.target===this) closeSnapModal()">
+    <div class="snap-modal">
+      <div class="snap-head">
+        <div style="font-weight:700; font-size:14.5px; color:#f8fafc;">📸 Ảnh Tổng hợp 11 Cặp Đấu — GW{gw}</div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-confirm" id="snapCopyImgBtn" onclick="copySnapImage()">📋 Copy ảnh</button>
+          <button class="btn" onclick="downloadSnapImage()">⬇️ Tải ảnh PNG</button>
+          <button class="btn btn-reset" onclick="closeSnapModal()">✕ Đóng</button>
+        </div>
+      </div>
+      <div class="snap-body">
+        <img id="snapPreviewImg" alt="Tổng hợp 11 cặp đấu">
+        <div class="snap-note" id="snapStatusNote">Trên máy tính: bấm Copy ảnh rồi Ctrl+V vào Zalo/Messenger. Trên điện thoại: bấm Tải ảnh PNG hoặc nhấn giữ trực tiếp vào ảnh để Lưu/Sao chép.</div>
+      </div>
+    </div>
+  </div>
+
   <div id="rvBackdrop" class="rv-backdrop" onclick="closeRivalsModal()"></div>
   <div id="rvPopover" class="rv-popover" onmouseenter="cancelHideRivals()" onmouseleave="scheduleHideRivals()"></div>
   <div id="liveToast" class="live-toast" onclick="window.location.reload()">🔄 Đã có dữ liệu mới — Bấm để tải lại</div>
@@ -891,7 +948,8 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
 const DATA = {payload};
 const POS_MAP = {{ 1: 'GKP', 2: 'DEF', 3: 'MID', 4: 'FWD' }};
 const STORAGE_SUBS_KEY = `fpl_confirmed_subs_v2_gw${{DATA.gw}}`;
-const STORAGE_EVT_TIME_KEY = `fpl_evt_times_gw${{DATA.gw}}`;
+const STORAGE_EVT_TIME_KEY = `fpl_evt_times_v3_gw${{DATA.gw}}`;
+const STORAGE_EVT_LIST_KEY = `fpl_evt_list_v3_gw${{DATA.gw}}`;
 
 let currentFixtures = DATA.fixtures || [];
 let currentLive = DATA.live || {{}};
@@ -902,6 +960,12 @@ let computedOppSubs = [];
 let baseEvLive = 0;
 
 let realtimeEvents = [];
+try {{
+  const savedEvts = JSON.parse(localStorage.getItem(STORAGE_EVT_LIST_KEY) || '[]');
+  if (Array.isArray(savedEvts)) {{
+    realtimeEvents = savedEvts.map(e => ({{ ...e, isNew: false }}));
+  }}
+}} catch (e) {{}}
 let eventTimeCache = {{}};
 try {{ eventTimeCache = JSON.parse(localStorage.getItem(STORAGE_EVT_TIME_KEY) || '{{}}'); }} catch (e) {{}}
 
@@ -918,6 +982,10 @@ let rvHideTimer = null;
 let rvPinned = false;
 let rvCurrentIdx = null;
 let isPolling = false;
+let lastPollError = '';
+let nextPollAt = 0;
+let lastSnapBlob = null;
+let lastSnapDataUrl = '';
 
 /* ================= TÍNH TOÁN ĐIỂM LIVE TỪ FIXTURES + LIVE API ================= */
 function buildLiveContext(fixtures, liveMap) {{
@@ -1096,7 +1164,7 @@ function recomputeAllTeams() {{
   return ctx;
 }}
 
-/* ================= LIVE POLLING QUA CLOUDFLARE WORKER (45s) ================= */
+/* ================= LIVE POLLING 45s QUA CLOUDFLARE WORKER ================= */
 function normalizeWorkerFixtures(rawFxs) {{
   const keep = new Set(['goals_scored', 'assists', 'own_goals', 'penalties_saved', 'penalties_missed', 'red_cards', 'bonus', 'bps']);
   return rawFxs.map(fx => ({{
@@ -1132,56 +1200,66 @@ function nowClockStr() {{
   return new Date().toLocaleTimeString('vi-VN', {{ hour: '2-digit', minute: '2-digit', hour12: false }});
 }}
 
+function goalPtsByPos(pos) {{
+  return pos <= 2 ? 6 : (pos === 3 ? 5 : 4);
+}}
+
 function detectRealtimeDiffs(oldFxs, newFxs, oldLive, newLive, oldCtx, newCtx) {{
+  const nowTs = Date.now();
   const nowStr = nowClockStr();
-  const oldFxMap = Object.fromEntries(oldFxs.map(f => [f.id, f]));
   const fxByClub = {{}};
   newFxs.forEach(f => {{ fxByClub[f.h] = f; fxByClub[f.a] = f; }});
 
-  newFxs.forEach(nf => {{
-    const ofx = oldFxMap[nf.id];
-    if (ofx && nf.st && ((nf.hs ?? 0) !== (ofx.hs ?? 0) || (nf.as ?? 0) !== (ofx.as ?? 0))) {{
-      const hc = DATA.clubs[String(nf.h)]?.s || 'HOM';
-      const ac = DATA.clubs[String(nf.a)]?.s || 'AWY';
-      const key = `score_${{nf.id}}_${{nf.hs}}_${{nf.as}}`;
-      eventTimeCache[key] = nowStr;
-      realtimeEvents.unshift({{
-        key, type: 'score', fxId: nf.id, pid: null, ptsUnit: 0, isBonusOrCs: false, isNew: true,
-        time: nowStr, title: `Tỷ số thay đổi — ${{hc}} ${{nf.hs ?? 0}} - ${{nf.as ?? 0}} ${{ac}}`,
-        meta: `${{nowStr}} • ${{hc}} vs ${{ac}}${{nf.min ? ` • ${{nf.min}}'` : ''}}`,
-      }});
-    }}
-  }});
+  const newGoalsByTeam = {{}};
+  const newAssistsByTeam = {{}};
 
-  const statDefs = [
-    {{ idx: 2, type: 'goal', label: 'BÀN THẮNG', ptsFn: pos => (pos <= 2 ? 6 : (pos === 3 ? 5 : 4)) }},
-    {{ idx: 3, type: 'assist', label: 'KIẾN TẠO', ptsFn: () => 3 }},
-    {{ idx: 6, type: 'own_goal', label: 'PHẢN LƯỚI', ptsFn: () => -2 }},
-    {{ idx: 7, type: 'pen_save', label: 'CẢN PENALTY', ptsFn: () => 5 }},
-    {{ idx: 8, type: 'pen_miss', label: 'HỎNG PENALTY', ptsFn: () => -2 }},
-    {{ idx: 9, type: 'red', label: 'THẺ ĐỎ', ptsFn: () => -3 }},
+  const otherStatDefs = [
+    {{ idx: 6, type: 'own_goal', label: 'OWN GOAL', ptsFn: () => -2 }},
+    {{ idx: 7, type: 'pen_save', label: 'PENALTY SAVED', ptsFn: () => 5 }},
+    {{ idx: 8, type: 'pen_miss', label: 'PENALTY MISSED', ptsFn: () => -2 }},
+    {{ idx: 9, type: 'red', label: 'RED CARD', ptsFn: () => -3 }},
   ];
 
   Object.entries(newLive).forEach(([pidStr, ns]) => {{
     const os = oldLive[pidStr] || [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     const pmeta = DATA.players[pidStr];
     if (!pmeta) return;
+    const pid = Number(pidStr);
     const [pName, pos, clubId] = pmeta;
     const fx = fxByClub[clubId];
     const fxId = fx ? fx.id : 0;
     const hc = fx ? (DATA.clubs[String(fx.h)]?.s || '') : '';
     const ac = fx ? (DATA.clubs[String(fx.a)]?.s || '') : '';
-    const scoreTxt = fx ? `${{hc}} ${{fx.hs ?? 0}}-${{fx.as ?? 0}} ${{ac}}` : '';
+    const scoreTxt = fx ? `${{hc}}-${{ac}} • ${{fx.hs ?? 0}}-${{fx.as ?? 0}}` : '';
     const minTxt = fx && fx.min ? ` • ${{fx.min}}'` : '';
+    const teamKey = `${{fxId}}_${{clubId}}`;
 
-    statDefs.forEach(sd => {{
+    const gDiff = (ns[2] || 0) - (os[2] || 0);
+    for (let k = 0; k < gDiff; k++) {{
+      if (!newGoalsByTeam[teamKey]) newGoalsByTeam[teamKey] = [];
+      newGoalsByTeam[teamKey].push({{
+        pid, name: pName, pos, ptsUnit: goalPtsByPos(pos), clubId, fxId,
+        seq: (os[2] || 0) + k + 1, scoreTxt, minTxt,
+      }});
+    }}
+
+    const aDiff = (ns[3] || 0) - (os[3] || 0);
+    for (let k = 0; k < aDiff; k++) {{
+      if (!newAssistsByTeam[teamKey]) newAssistsByTeam[teamKey] = [];
+      newAssistsByTeam[teamKey].push({{
+        pid, name: pName, pos, ptsUnit: 3, clubId, fxId,
+        seq: (os[3] || 0) + k + 1, scoreTxt, minTxt,
+      }});
+    }}
+
+    otherStatDefs.forEach(sd => {{
       const diff = (ns[sd.idx] || 0) - (os[sd.idx] || 0);
       if (diff > 0) {{
-        const key = `${{sd.type}}_${{fxId}}_${{pidStr}}_${{ns[sd.idx]}}`;
+        const key = `${{sd.type}}_${{fxId}}_${{pid}}_${{ns[sd.idx]}}`;
         eventTimeCache[key] = nowStr;
         realtimeEvents.unshift({{
-          key, type: sd.type, fxId, pid: Number(pidStr), ptsUnit: sd.ptsFn(pos) * diff,
-          isBonusOrCs: false, isNew: true, time: nowStr,
+          key, type: sd.type, fxId, clubId, ts: nowTs, isBonusOrCs: false, isNew: true, time: nowStr,
+          players: [{{ pid, ptsUnit: sd.ptsFn(pos) * diff, role: sd.type }}],
           title: `${{sd.label}} — ${{pName}}${{diff > 1 ? ` (x${{diff}})` : ''}}`,
           meta: `${{nowStr}} • ${{scoreTxt}}${{minTxt}}`,
         }});
@@ -1192,41 +1270,94 @@ function detectRealtimeDiffs(oldFxs, newFxs, oldLive, newLive, oldCtx, newCtx) {
       const lostCs = (os[5] === 0 && ns[5] > 0);
       const ptsLoss = lostCs ? (pos <= 2 ? -4 : -1) : (pos <= 2 && Math.floor(ns[5]/2) > Math.floor(os[5]/2) ? -1 : 0);
       if (ptsLoss < 0) {{
-        const key = `cs_${{fxId}}_${{pidStr}}_${{ns[5]}}`;
+        const key = `cs_${{fxId}}_${{pid}}_${{ns[5]}}`;
         eventTimeCache[key] = nowStr;
         realtimeEvents.unshift({{
-          key, type: 'lost_cs', fxId, pid: Number(pidStr), ptsUnit: ptsLoss,
-          isBonusOrCs: true, isNew: true, time: nowStr,
+          key, type: 'lost_cs', fxId, clubId, ts: nowTs, isBonusOrCs: true, isNew: true, time: nowStr,
+          players: [{{ pid, ptsUnit: ptsLoss, role: 'lost_cs' }}],
           title: `${{lostCs ? 'Mất Clean Sheet' : 'Thủng lưới'}} — ${{pName}}`,
           meta: `${{nowStr}} • ${{scoreTxt}}${{minTxt}}`,
         }});
       }}
     }}
 
-    const oldBon = (os[10] || 0) + (oldCtx.provBonus[Number(pidStr)] || 0);
-    const newBon = (ns[10] || 0) + (newCtx.provBonus[Number(pidStr)] || 0);
+    const oldBon = (os[10] || 0) + (oldCtx.provBonus[pid] || 0);
+    const newBon = (ns[10] || 0) + (newCtx.provBonus[pid] || 0);
     if (newBon !== oldBon && newBon > 0) {{
-      const key = `bon_${{fxId}}_${{pidStr}}_${{newBon}}`;
+      const key = `bon_${{fxId}}_${{pid}}_${{newBon}}`;
       realtimeEvents.unshift({{
-        key, type: 'bonus', fxId, pid: Number(pidStr), ptsUnit: newBon - oldBon,
-        isBonusOrCs: true, isNew: true, time: nowStr,
+        key, type: 'bonus', fxId, clubId, ts: nowTs, isBonusOrCs: true, isNew: true, time: nowStr,
+        players: [{{ pid, ptsUnit: newBon - oldBon, role: 'bonus' }}],
         title: `Bonus tạm tính (+${{newBon}}) — ${{pName}}`,
         meta: `${{nowStr}} • ${{scoreTxt}}${{minTxt}}`,
       }});
     }}
   }});
 
-  if (realtimeEvents.length > 80) realtimeEvents = realtimeEvents.slice(0, 80);
-  try {{ localStorage.setItem(STORAGE_EVT_TIME_KEY, JSON.stringify(eventTimeCache)); }} catch (e) {{}}
+  const allTeamKeys = new Set([...Object.keys(newGoalsByTeam), ...Object.keys(newAssistsByTeam)]);
+  allTeamKeys.forEach(tk => {{
+    const goals = newGoalsByTeam[tk] || [];
+    const assists = newAssistsByTeam[tk] || [];
+
+    goals.forEach(g => {{
+      const aIdx = assists.findIndex(a => a.pid !== g.pid);
+      const pairedA = aIdx >= 0 ? assists.splice(aIdx, 1)[0] : null;
+      const key = `goal_${{g.fxId}}_${{g.pid}}_${{g.seq}}`;
+      eventTimeCache[key] = nowStr;
+      const evPlayers = [{{ pid: g.pid, ptsUnit: g.ptsUnit, role: 'goal' }}];
+      let titleHtml = `GOAL — ${{g.name}}`;
+      if (pairedA) {{
+        evPlayers.push({{ pid: pairedA.pid, ptsUnit: 3, role: 'assist' }});
+        titleHtml = `GOAL — ${{g.name}} <span class="feed-assist-sub">(Assist: ${{pairedA.name}})</span>`;
+      }}
+      realtimeEvents.unshift({{
+        key, type: 'goal', fxId: g.fxId, clubId: g.clubId, ts: nowTs,
+        scorerPid: g.pid, assisterPid: pairedA ? pairedA.pid : null,
+        isBonusOrCs: false, isNew: true, time: nowStr,
+        players: evPlayers,
+        title: titleHtml,
+        meta: `${{nowStr}} • ${{g.scoreTxt}}${{g.minTxt}}`,
+      }});
+    }});
+
+    assists.forEach(a => {{
+      const recentGoal = realtimeEvents.find(ev =>
+        ev.type === 'goal' && ev.fxId === a.fxId && ev.clubId === a.clubId &&
+        !ev.assisterPid && ev.scorerPid !== a.pid && (nowTs - (ev.ts || 0)) <= 5 * 60 * 1000
+      );
+      if (recentGoal) {{
+        recentGoal.assisterPid = a.pid;
+        recentGoal.players.push({{ pid: a.pid, ptsUnit: 3, role: 'assist' }});
+        recentGoal.title = `${{recentGoal.title}} <span class="feed-assist-sub">(Assist: ${{a.name}})</span>`;
+        recentGoal.isNew = true;
+      }} else {{
+        const key = `assist_${{a.fxId}}_${{a.pid}}_${{a.seq}}`;
+        eventTimeCache[key] = nowStr;
+        realtimeEvents.unshift({{
+          key, type: 'assist', fxId: a.fxId, clubId: a.clubId, ts: nowTs,
+          isBonusOrCs: false, isNew: true, time: nowStr,
+          players: [{{ pid: a.pid, ptsUnit: 3, role: 'assist' }}],
+          title: `Assist — ${{a.name}}`,
+          meta: `${{nowStr}} • ${{a.scoreTxt}}${{a.minTxt}}`,
+        }});
+      }}
+    }});
+  }});
+
+  if (realtimeEvents.length > 300) realtimeEvents = realtimeEvents.slice(0, 300);
+  try {{
+    localStorage.setItem(STORAGE_EVT_TIME_KEY, JSON.stringify(eventTimeCache));
+    localStorage.setItem(STORAGE_EVT_LIST_KEY, JSON.stringify(realtimeEvents));
+  }} catch (e) {{}}
 }}
 
-async function pollLiveNow(manual = false) {{
+async function pollLiveNow(manual = false, forceOnce = false) {{
   if (isPolling) return;
   if (!DATA.worker_url) {{
     if (manual) window.location.reload();
     return;
   }}
-  if (!manual && (currentGwFinished || document.visibilityState !== 'visible' || !isWithinMatchWindow())) {{
+  if (!manual && !forceOnce && (currentGwFinished || document.visibilityState !== 'visible' || !isWithinMatchWindow())) {{
     updateLiveStatusIndicator();
     return;
   }}
@@ -1237,25 +1368,29 @@ async function pollLiveNow(manual = false) {{
 
   try {{
     const [fxRes, lvRes] = await Promise.all([
-      fetch(`${{DATA.worker_url}}/fixtures?event=${{DATA.gw}}`, {{ cache: 'no-store' }}),
-      fetch(`${{DATA.worker_url}}/live?event=${{DATA.gw}}`, {{ cache: 'no-store' }}),
+      fetch(`${{DATA.worker_url}}/fixtures?event=${{DATA.gw}}&_t=${{Date.now()}}`, {{ cache: 'no-store' }}),
+      fetch(`${{DATA.worker_url}}/live?event=${{DATA.gw}}&_t=${{Date.now()}}`, {{ cache: 'no-store' }}),
     ]);
-    if (fxRes.ok && lvRes.ok) {{
-      const [rawFx, rawLv] = await Promise.all([fxRes.json(), lvRes.json()]);
-      const nextFxs = normalizeWorkerFixtures(rawFx);
-      const nextLive = normalizeWorkerLive(rawLv);
-      const oldCtx = buildLiveContext(currentFixtures, currentLive);
-      const newCtx = buildLiveContext(nextFxs, nextLive);
+    if (!fxRes.ok || !lvRes.ok) throw new Error(`HTTP ${{fxRes.status}}/${{lvRes.status}}`);
 
-      detectRealtimeDiffs(currentFixtures, nextFxs, currentLive, nextLive, oldCtx, newCtx);
+    const [rawFx, rawLv] = await Promise.all([fxRes.json(), lvRes.json()]);
+    const nextFxs = normalizeWorkerFixtures(rawFx);
+    const nextLive = normalizeWorkerLive(rawLv);
+    const oldCtx = buildLiveContext(currentFixtures, currentLive);
+    const newCtx = buildLiveContext(nextFxs, nextLive);
 
-      currentFixtures = nextFxs;
-      currentLive = nextLive;
-      recomputeAllTeams();
-      document.getElementById('lastUpdatedTxt').textContent = `${{nowClockStr()}} (Live)`;
-      renderAll();
-    }}
+    detectRealtimeDiffs(currentFixtures, nextFxs, currentLive, nextLive, oldCtx, newCtx);
+
+    currentFixtures = nextFxs;
+    currentLive = nextLive;
+    lastPollError = '';
+    nextPollAt = Date.now() + (DATA.poll_seconds || 45) * 1000;
+    recomputeAllTeams();
+    document.getElementById('lastUpdatedTxt').textContent = `${{nowClockStr()}} (Live)`;
+    renderAll();
   }} catch (e) {{
+    lastPollError = e.message || 'Lỗi kết nối';
+    nextPollAt = Date.now() + (DATA.poll_seconds || 45) * 1000;
     console.warn('Worker live poll failed:', e);
   }} finally {{
     isPolling = false;
@@ -1264,46 +1399,113 @@ async function pollLiveNow(manual = false) {{
   }}
 }}
 
-/* ================= EVENTS FEED BUILDER & MATCHUP IMPACT ================= */
+/* ================= EVENTS FEED (GỘP GOAL + ASSIST KIỂU LIVEFPL) ================= */
 function buildAllFeedEvents(activeVnLineup, activeOppLineup) {{
   const ctx = buildLiveContext(currentFixtures, currentLive);
   const derived = [];
-  const seenKeys = new Set(realtimeEvents.map(e => e.key));
+
+  const rtGoalUsed = {{}};
+  const rtAssistUsed = {{}};
+  const seenKeys = new Set();
+  realtimeEvents.forEach(ev => {{
+    seenKeys.add(ev.key);
+    (ev.players || []).forEach(p => {{
+      const ck = `${{ev.fxId}}_${{p.pid}}`;
+      if (p.role === 'goal') rtGoalUsed[ck] = (rtGoalUsed[ck] || 0) + 1;
+      if (p.role === 'assist') rtAssistUsed[ck] = (rtAssistUsed[ck] || 0) + 1;
+    }});
+  }});
 
   const startedFxs = [...currentFixtures].filter(f => f.st).sort((a, b) => (b.ko || 0) - (a.ko || 0));
 
-  const statMap = {{
-    goals_scored: {{ type: 'goal', label: 'BÀN THẮNG', ptsFn: pos => (pos <= 2 ? 6 : (pos === 3 ? 5 : 4)) }},
-    assists: {{ type: 'assist', label: 'KIẾN TẠO', ptsFn: () => 3 }},
-    own_goals: {{ type: 'own_goal', label: 'PHẢN LƯỚI', ptsFn: () => -2 }},
-    penalties_saved: {{ type: 'pen_save', label: 'CẢN PENALTY', ptsFn: () => 5 }},
-    penalties_missed: {{ type: 'pen_miss', label: 'HỎNG PENALTY', ptsFn: () => -2 }},
-    red_cards: {{ type: 'red', label: 'THẺ ĐỎ', ptsFn: () => -3 }},
+  const otherStatMap = {{
+    own_goals: {{ type: 'own_goal', label: 'OWN GOAL', ptsFn: () => -2 }},
+    penalties_saved: {{ type: 'pen_save', label: 'PENALTY SAVED', ptsFn: () => 5 }},
+    penalties_missed: {{ type: 'pen_miss', label: 'PENALTY MISSED', ptsFn: () => -2 }},
+    red_cards: {{ type: 'red', label: 'RED CARD', ptsFn: () => -3 }},
   }};
 
   startedFxs.forEach(fx => {{
     const hc = DATA.clubs[String(fx.h)]?.s || 'HOM';
     const ac = DATA.clubs[String(fx.a)]?.s || 'AWY';
     const stTxt = (fx.fp || fx.fin) ? 'FT' : (fx.min ? `${{fx.min}}'` : 'LIVE');
-    const scoreTxt = `${{hc}} ${{fx.hs ?? 0}}-${{fx.as ?? 0}} ${{ac}} • ${{stTxt}}`;
+    const scoreTxt = `${{hc}}-${{ac}} • ${{fx.hs ?? 0}}-${{fx.as ?? 0}} • ${{stTxt}}`;
+
+    const goalStat = (fx.stats || []).find(s => s.i === 'goals_scored');
+    const assistStat = (fx.stats || []).find(s => s.i === 'assists');
+
+    ['h', 'a'].forEach(side => {{
+      const clubId = side === 'h' ? fx.h : fx.a;
+      const gList = [];
+      const aList = [];
+
+      ((goalStat && goalStat[side]) || []).forEach(([pid, val]) => {{
+        const ck = `${{fx.id}}_${{pid}}`;
+        const already = rtGoalUsed[ck] || 0;
+        const remain = Math.max(0, val - already);
+        const pmeta = DATA.players[String(pid)];
+        if (!pmeta) return;
+        for (let k = 0; k < remain; k++) {{
+          gList.push({{ pid, name: pmeta[0], pos: pmeta[1], seq: already + k + 1 }});
+        }}
+      }});
+
+      ((assistStat && assistStat[side]) || []).forEach(([pid, val]) => {{
+        const ck = `${{fx.id}}_${{pid}}`;
+        const already = rtAssistUsed[ck] || 0;
+        const remain = Math.max(0, val - already);
+        const pmeta = DATA.players[String(pid)];
+        if (!pmeta) return;
+        for (let k = 0; k < remain; k++) {{
+          aList.push({{ pid, name: pmeta[0], pos: pmeta[1], seq: already + k + 1 }});
+        }}
+      }});
+
+      gList.forEach(g => {{
+        const aIdx = aList.findIndex(a => a.pid !== g.pid);
+        const pairedA = aIdx >= 0 ? aList.splice(aIdx, 1)[0] : null;
+        const key = `dgoal_${{fx.id}}_${{g.pid}}_${{g.seq}}`;
+        const evPlayers = [{{ pid: g.pid, ptsUnit: goalPtsByPos(g.pos), role: 'goal' }}];
+        let titleHtml = `GOAL — ${{g.name}}`;
+        if (pairedA) {{
+          evPlayers.push({{ pid: pairedA.pid, ptsUnit: 3, role: 'assist' }});
+          titleHtml = `GOAL — ${{g.name}} <span class="feed-assist-sub">(Assist: ${{pairedA.name}})</span>`;
+        }}
+        const cachedTime = eventTimeCache[`goal_${{fx.id}}_${{g.pid}}_${{g.seq}}`];
+        derived.push({{
+          key, type: 'goal', fxId: fx.id, clubId, isBonusOrCs: false, isNew: false,
+          players: evPlayers,
+          title: titleHtml,
+          meta: `${{cachedTime ? cachedTime + ' • ' : ''}}${{scoreTxt}}`,
+        }});
+      }});
+
+      aList.forEach(a => {{
+        const key = `dassist_${{fx.id}}_${{a.pid}}_${{a.seq}}`;
+        const cachedTime = eventTimeCache[`assist_${{fx.id}}_${{a.pid}}_${{a.seq}}`];
+        derived.push({{
+          key, type: 'assist', fxId: fx.id, clubId, isBonusOrCs: false, isNew: false,
+          players: [{{ pid: a.pid, ptsUnit: 3, role: 'assist' }}],
+          title: `Assist — ${{a.name}}`,
+          meta: `${{cachedTime ? cachedTime + ' • ' : ''}}${{scoreTxt}}`,
+        }});
+      }});
+    }});
 
     (fx.stats || []).forEach(s => {{
-      const cfg = statMap[s.i];
+      const cfg = otherStatMap[s.i];
       if (!cfg) return;
       [...s.h, ...s.a].forEach(([pid, val]) => {{
         const pmeta = DATA.players[String(pid)];
         if (!pmeta || val <= 0) return;
-        const [pName, pos] = pmeta;
         const key = `${{cfg.type}}_${{fx.id}}_${{pid}}_${{val}}`;
         if (seenKeys.has(key)) return;
         seenKeys.add(key);
-        const cachedTime = eventTimeCache[key];
         derived.push({{
-          key, type: cfg.type, fxId: fx.id, pid, ptsUnit: cfg.ptsFn(pos) * val,
-          isBonusOrCs: false, isNew: false,
-          time: cachedTime || stTxt,
-          title: `${{cfg.label}} — ${{pName}}${{val > 1 ? ` (x${{val}})` : ''}}`,
-          meta: `${{cachedTime ? cachedTime + ' • ' : ''}}${{scoreTxt}}`,
+          key, type: cfg.type, fxId: fx.id, isBonusOrCs: false, isNew: false,
+          players: [{{ pid, ptsUnit: cfg.ptsFn(pmeta[1]) * val, role: cfg.type }}],
+          title: `${{cfg.label}} — ${{pmeta[0]}}${{val > 1 ? ` (x${{val}})` : ''}}`,
+          meta: scoreTxt,
         }});
       }});
     }});
@@ -1326,10 +1528,10 @@ function buildAllFeedEvents(activeVnLineup, activeOppLineup) {{
       if (seenKeys.has(key)) return;
       seenKeys.add(key);
       derived.push({{
-        key, type: 'bonus', fxId: fx.id, pid, ptsUnit: val,
-        isBonusOrCs: true, isNew: false, time: stTxt,
+        key, type: 'bonus', fxId: fx.id, isBonusOrCs: true, isNew: false,
+        players: [{{ pid, ptsUnit: val, role: 'bonus' }}],
         title: `Bonus (+${{val}}) — ${{pmeta[0]}}`,
-        meta: `${{scoreTxt}}`,
+        meta: scoreTxt,
       }});
     }});
   }});
@@ -1337,7 +1539,8 @@ function buildAllFeedEvents(activeVnLineup, activeOppLineup) {{
   const allEvents = [...realtimeEvents, ...derived];
 
   return allEvents.map(ev => {{
-    if (!ev.pid || !ev.ptsUnit) {{
+    const evPlayers = ev.players || (ev.pid ? [{{ pid: ev.pid, ptsUnit: ev.ptsUnit || 0, role: ev.type }}] : []);
+    if (!evPlayers.length) {{
       return {{ ...ev, impacts: [], netSwing: 0, hasImpact: ev.type === 'score' }};
     }}
     const impacts = [];
@@ -1345,22 +1548,36 @@ function buildAllFeedEvents(activeVnLineup, activeOppLineup) {{
     computedMatches.forEach((m, idx) => {{
       const vn = activeVnLineup[idx];
       const opp = activeOppLineup[idx];
-      const pA = (vn.lineup || []).find(p => p.id === ev.pid);
-      const pB = (opp.lineup || []).find(p => p.id === ev.pid);
-      const multDiff = (pA ? pA.mult : 0) - (pB ? pB.mult : 0);
-      if (multDiff !== 0) {{
-        const ptsDelta = multDiff * ev.ptsUnit;
-        netSwing += ptsDelta;
-        const isCap = (pA && pA.mult > 1) || (pB && pB.mult > 1);
+      let matchDelta = 0;
+      let hasCap = false;
+      evPlayers.forEach(ep => {{
+        const pA = (vn.lineup || []).find(p => p.id === ep.pid);
+        const pB = (opp.lineup || []).find(p => p.id === ep.pid);
+        const multDiff = (pA ? pA.mult : 0) - (pB ? pB.mult : 0);
+        if (multDiff !== 0) {{
+          matchDelta += multDiff * ep.ptsUnit;
+          if ((pA && pA.mult > 1) || (pB && pB.mult > 1)) hasCap = true;
+        }}
+      }});
+      if (matchDelta !== 0) {{
+        netSwing += matchDelta;
         impacts.push({{
           matchNo: m.no,
-          ptsDelta,
-          label: `#${{m.no}} ${{ptsDelta > 0 ? 'VN +' + ptsDelta : 'ĐT +' + (-ptsDelta)}}đ${{isCap ? ' (C)' : ''}}`,
+          ptsDelta: matchDelta,
+          label: `#${{m.no}} ${{matchDelta > 0 ? 'VN +' + matchDelta : 'ĐT +' + (-matchDelta)}}đ${{hasCap ? ' (C)' : ''}}`,
         }});
       }}
     }});
     return {{ ...ev, impacts, netSwing, hasImpact: impacts.length > 0 }};
   }});
+}}
+
+function toggleFeedHeight() {{
+  const el = document.getElementById('feedList');
+  const btn = document.getElementById('feedExpandBtn');
+  if (!el || !btn) return;
+  const expanded = el.classList.toggle('expanded');
+  btn.textContent = expanded ? '↕️ Thu gọn' : '↕️ Mở rộng';
 }}
 
 function renderFeedGameOptions() {{
@@ -1395,6 +1612,9 @@ function renderEventsFeed() {{
     if (impactOnly && !ev.hasImpact) return false;
     return true;
   }});
+
+  const badge = document.getElementById('feedCountBadge');
+  if (badge) badge.textContent = `(${{events.length}} sự kiện)`;
 
   if (!events.length) {{
     listEl.innerHTML = '<div class="rem" style="padding:12px 4px;">Chưa có sự kiện nào khớp bộ lọc hiện tại.</div>';
@@ -1436,11 +1656,128 @@ function renderEventsFeed() {{
   }}).join('');
 }}
 
+/* ================= CHỤP ẢNH TỔNG HỢP 11 CẶP (CỘT # -> KHÁC BIỆT CÒN LẠI) ================= */
+async function captureSummaryImage() {{
+  const snapBtn = document.getElementById('snapBtn');
+  if (typeof html2canvas === 'undefined') {{
+    alert('Thư viện chụp ảnh đang tải, vui lòng thử lại sau 2 giây.');
+    return;
+  }}
+
+  const origText = snapBtn.textContent;
+  snapBtn.disabled = true;
+  snapBtn.textContent = '⏳ Đang chụp...';
+
+  try {{
+    const st = lastRenderState;
+    const stage = document.getElementById('exportStage');
+    const srcTable = document.getElementById('mainMatchTable');
+    const clonedTable = srcTable.cloneNode(true);
+    clonedTable.removeAttribute('id');
+
+    // Chỉ giữ lại 7 cột đầu (từ cột "#" đến cột "Khác biệt còn lại (+xPts)" hoặc "Kết quả")
+    const keepCols = 7;
+    clonedTable.querySelectorAll('tr').forEach(tr => {{
+      const cells = Array.from(tr.children);
+      cells.forEach((cell, idx) => {{
+        if (idx >= keepCols) cell.remove();
+      }});
+      tr.querySelectorAll('.btn-view').forEach(b => b.remove());
+    }});
+
+    const isFinalView = currentGwFinished && !editFinalSubs;
+    const scoreLine = isFinalView
+      ? `CHUNG CUỘC: VN ${{st.liveW}} – ${{st.liveL}} Đối thủ (Hòa ${{st.liveD}}) • Tổng điểm: ${{st.vnTotalPts}} – ${{st.oppTotalPts}}`
+      : `Tỷ số: VN ${{st.liveW}} – ${{st.liveL}} Đối thủ (Hòa ${{st.liveD}}) • Kỳ vọng (xPts): ${{st.totalEv.toFixed(2)}} – ${{(11 - st.totalEv).toFixed(2)}}`;
+
+    const vnSubEntries = Object.entries(vnSubChoices);
+    const oppSubEntries = Object.entries(oppSubChoices);
+    const subLines = [];
+    if (vnSubEntries.length) {{
+      subLines.push('VN thay: ' + vnSubEntries.map(([i, sid]) => `#${{computedMatches[Number(i)].no}} ${{(computedVnSubs.find(x => x.id === Number(sid)) || {{}}).mgr || ''}}`).join(', '));
+    }}
+    if (oppSubEntries.length) {{
+      subLines.push('ĐT thay: ' + oppSubEntries.map(([i, sid]) => `#${{computedMatches[Number(i)].no}} ${{(computedOppSubs.find(x => x.id === Number(sid)) || {{}}).mgr || ''}}`).join(', '));
+    }}
+
+    stage.innerHTML = `
+      <div class="exp-header">
+        <div>
+          <div style="font-size:18px; font-weight:800; color:#f8fafc;">FPL GW${{DATA.gw}} — TỔNG HỢP 11 CẶP ĐẤU VIETNAM TEAM</div>
+          <div style="font-size:13px; color:#38bdf8; font-weight:700; margin-top:4px;">${{scoreLine}}</div>
+          ${{subLines.length ? `<div style="font-size:12px; color:#6ee7b7; margin-top:3px;">${{subLines.join(' • ')}}</div>` : ''}}
+        </div>
+        <div style="text-align:right; font-size:12px; color:#94a3b8;">
+          <div>Cập nhật lúc</div>
+          <div style="font-size:14px; font-weight:700; color:#e2e8f0;">${{document.getElementById('lastUpdatedTxt').textContent}}</div>
+        </div>
+      </div>
+    `;
+    stage.appendChild(clonedTable);
+
+    const canvas = await html2canvas(stage, {{
+      scale: 2,
+      backgroundColor: '#0f172a',
+      useCORS: true,
+      logging: false,
+    }});
+
+    lastSnapDataUrl = canvas.toDataURL('image/png');
+    lastSnapBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+
+    document.getElementById('snapPreviewImg').src = lastSnapDataUrl;
+    document.getElementById('snapBackdrop').classList.add('open');
+
+    const copyBtn = document.getElementById('snapCopyImgBtn');
+    const noteEl = document.getElementById('snapStatusNote');
+    if (navigator.clipboard && window.ClipboardItem && lastSnapBlob) {{
+      try {{
+        await navigator.clipboard.write([new ClipboardItem({{ 'image/png': lastSnapBlob }})]);
+        copyBtn.textContent = '✓ Đã copy ảnh!';
+        noteEl.textContent = '✓ Đã tự động copy ảnh vào bộ nhớ tạm — bạn chỉ cần bấm Ctrl+V dán thẳng vào Zalo/Messenger!';
+        setTimeout(() => {{ copyBtn.textContent = '📋 Copy ảnh'; }}, 3000);
+      }} catch (err) {{
+        noteEl.textContent = 'Bấm nút Copy ảnh hoặc Tải ảnh PNG phía trên (trên điện thoại có thể nhấn giữ vào ảnh để Lưu/Sao chép).';
+      }}
+    }}
+  }} catch (e) {{
+    alert('Không thể chụp ảnh tổng hợp: ' + (e.message || e));
+  }} finally {{
+    snapBtn.disabled = false;
+    snapBtn.textContent = origText;
+  }}
+}}
+
+async function copySnapImage() {{
+  if (!lastSnapBlob) return;
+  const btn = document.getElementById('snapCopyImgBtn');
+  try {{
+    await navigator.clipboard.write([new ClipboardItem({{ 'image/png': lastSnapBlob }})]);
+    btn.textContent = '✓ Đã copy! Dán Ctrl+V';
+    setTimeout(() => {{ btn.textContent = '📋 Copy ảnh'; }}, 2500);
+  }} catch (e) {{
+    alert('Trình duyệt trên thiết bị này không hỗ trợ copy ảnh trực tiếp — hãy bấm "⬇️ Tải ảnh PNG" hoặc nhấn giữ vào ảnh.');
+  }}
+}}
+
+function downloadSnapImage() {{
+  if (!lastSnapDataUrl) return;
+  const a = document.createElement('a');
+  a.href = lastSnapDataUrl;
+  a.download = `FPL_GW${{DATA.gw}}_TongHop_11Cap.png`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}}
+
+function closeSnapModal() {{
+  document.getElementById('snapBackdrop').classList.remove('open');
+}}
+
 /* ================= THAY NGƯỜI HAI CHIỀU & LƯU TRỮ ================= */
 function matchNoToIdx(matchNoStr) {{
   return DATA.matches.findIndex(m => String(m.no) === String(matchNoStr));
 }}
-
 function parsePairParam(str, validList) {{
   const res = {{}};
   if (!str) return res;
@@ -1451,7 +1788,6 @@ function parsePairParam(str, validList) {{
   }});
   return res;
 }}
-
 function mapToChoiceObj(rawMap, validList) {{
   const res = {{}};
   if (!rawMap) return res;
@@ -1470,30 +1806,22 @@ function initSubstitutions() {{
     vnSubChoices = parsePairParam(urlVn, DATA.vn_subs);
     oppSubChoices = parsePairParam(urlOpp, DATA.opp_subs);
     if (Object.keys(vnSubChoices).length || Object.keys(oppSubChoices).length) {{
-      isConfirmed = true;
-      confirmedSource = 'url';
-      return;
+      isConfirmed = true; confirmedSource = 'url'; return;
     }}
   }}
-
   const srvVn = mapToChoiceObj(DATA.server_vn_subs, DATA.vn_subs);
   const srvOpp = mapToChoiceObj(DATA.server_opp_subs, DATA.opp_subs);
   if (Object.keys(srvVn).length || Object.keys(srvOpp).length) {{
-    vnSubChoices = srvVn;
-    oppSubChoices = srvOpp;
-    isConfirmed = true;
-    confirmedSource = 'github';
-    return;
+    vnSubChoices = srvVn; oppSubChoices = srvOpp;
+    isConfirmed = true; confirmedSource = 'github'; return;
   }}
-
   try {{
     const saved = JSON.parse(localStorage.getItem(STORAGE_SUBS_KEY) || 'null');
     if (saved) {{
       vnSubChoices = mapToChoiceObj(saved.vn_subs, DATA.vn_subs);
       oppSubChoices = mapToChoiceObj(saved.opp_subs, DATA.opp_subs);
       if (Object.keys(vnSubChoices).length || Object.keys(oppSubChoices).length) {{
-        isConfirmed = true;
-        confirmedSource = 'local';
+        isConfirmed = true; confirmedSource = 'local';
       }}
     }}
   }} catch (e) {{}}
@@ -1513,10 +1841,8 @@ function syncUrlWithSubs(includeSubs) {{
     url.searchParams.delete('subs');
     const vnPairs = Object.entries(choicesToMatchNoMap(vnSubChoices)).map(([no, id]) => `${{no}}:${{id}}`);
     const oppPairs = Object.entries(choicesToMatchNoMap(oppSubChoices)).map(([no, id]) => `${{no}}:${{id}}`);
-    if (includeSubs && vnPairs.length) url.searchParams.set('vn', vnPairs.join(','));
-    else url.searchParams.delete('vn');
-    if (includeSubs && oppPairs.length) url.searchParams.set('opp', oppPairs.join(','));
-    else url.searchParams.delete('opp');
+    if (includeSubs && vnPairs.length) url.searchParams.set('vn', vnPairs.join(',')); else url.searchParams.delete('vn');
+    if (includeSubs && oppPairs.length) url.searchParams.set('opp', oppPairs.join(',')); else url.searchParams.delete('opp');
     window.history.replaceState({{}}, '', url.toString());
   }} catch (e) {{}}
 }}
@@ -1528,19 +1854,14 @@ function confirmSubstitutions() {{
     alert('Bạn chưa chọn đội dự bị nào.');
     return;
   }}
-  isConfirmed = true;
-  editFinalSubs = false;
-  confirmedSource = 'local';
-  try {{
-    localStorage.setItem(STORAGE_SUBS_KEY, JSON.stringify({{ gw: DATA.gw, vn_subs: vnMap, opp_subs: oppMap }}));
-  }} catch (e) {{}}
+  isConfirmed = true; editFinalSubs = false; confirmedSource = 'local';
+  try {{ localStorage.setItem(STORAGE_SUBS_KEY, JSON.stringify({{ gw: DATA.gw, vn_subs: vnMap, opp_subs: oppMap }})); }} catch (e) {{}}
   syncUrlWithSubs(true);
   renderAll();
 }}
 
 function unlockSubstitutions() {{
-  isConfirmed = false;
-  confirmedSource = '';
+  isConfirmed = false; confirmedSource = '';
   if (currentGwFinished) editFinalSubs = true;
   try {{ localStorage.removeItem(STORAGE_SUBS_KEY); }} catch (e) {{}}
   syncUrlWithSubs(false);
@@ -1602,15 +1923,11 @@ function calcMatchProbs(teamA, teamB) {{
   const projMargin = (teamA.net - teamB.net) + expDiff;
   let pw, pd, pl;
   if (varRem === 0) {{
-    pw = projMargin > 0 ? 1 : 0;
-    pd = projMargin === 0 ? 1 : 0;
-    pl = projMargin < 0 ? 1 : 0;
+    pw = projMargin > 0 ? 1 : 0; pd = projMargin === 0 ? 1 : 0; pl = projMargin < 0 ? 1 : 0;
   }} else {{
     const sd = Math.sqrt(varRem);
     const cdf = x => 0.5 * (1 + erf((x - projMargin) / (sd * Math.SQRT2)));
-    pw = 1 - cdf(0.5);
-    pd = cdf(0.5) - cdf(-0.5);
-    pl = cdf(-0.5);
+    pw = 1 - cdf(0.5); pd = cdf(0.5) - cdf(-0.5); pl = cdf(-0.5);
   }}
   return {{ projMargin, pw, pd, pl, ev: pw + 0.5 * pd, diffA, diffB }};
 }}
@@ -1621,10 +1938,7 @@ function analyzeOppAmbush(activeVnLineup, activeOppLineup, usedOppChoices) {{
   const usedOppMatchIdxs = new Set(Object.keys(usedOppChoices).filter(k => usedOppChoices[k]).map(Number));
   const remOppQuota = Math.max(0, DATA.max_opp_subs - usedOppMatchIdxs.size);
 
-  const availOppSubs = computedOppSubs
-    .map((s, origIdx) => ({{ sub: s, origIdx }}))
-    .filter(x => !usedOppSubIds.has(String(x.sub.id)));
-
+  const availOppSubs = computedOppSubs.map((s, origIdx) => ({{ sub: s, origIdx }})).filter(x => !usedOppSubIds.has(String(x.sub.id)));
   const perMatchThreat = [];
   const dropMat = Array.from({{ length: nM }}, () => Array(availOppSubs.length).fill(0));
 
@@ -1929,7 +2243,9 @@ function closeRivalsModal() {{
   document.getElementById('rvPopover').classList.remove('open', 'hover-mode');
   document.getElementById('rvBackdrop').classList.remove('pinned');
 }}
-document.addEventListener('keydown', e => {{ if (e.key === 'Escape') closeRivalsModal(); }});
+document.addEventListener('keydown', e => {{
+  if (e.key === 'Escape') {{ closeRivalsModal(); closeSnapModal(); }}
+}});
 
 /* ================= ACTIONS & RENDER CHÍNH ================= */
 function applyPlan(planIdx) {{
@@ -1951,49 +2267,6 @@ function resetSubs() {{
 }}
 function onVnSub(idx, val) {{ if (val) vnSubChoices[idx] = val; else delete vnSubChoices[idx]; activePlanIdx = null; renderAll(); }}
 function onOppSub(idx, val) {{ if (val) oppSubChoices[idx] = val; else delete oppSubChoices[idx]; activePlanIdx = null; renderAll(); }}
-
-function copyReport() {{
-  const st = lastRenderState;
-  const activeVnSubs = Object.entries(vnSubChoices);
-  const activeOppSubs = Object.entries(oppSubChoices);
-  let lines = [];
-  if (currentGwFinished) {{
-    const outcome = st.liveW > st.liveL ? '🇻🇳 VIETNAM TEAM GIÀNH CHIẾN THẮNG!' : (st.liveW < st.liveL ? '❌ VIETNAM TEAM THUA CUỘC' : '🤝 HAI ĐỘI HÒA NHAU');
-    lines = [
-      `🏆 KẾT QUẢ CHUNG CUỘC FPL GW${{DATA.gw}}`,
-      `${{outcome}}`,
-      `• Tỷ số chung cuộc: VN ${{st.liveW}} – ${{st.liveL}} Đối thủ (Hòa ${{st.liveD}})`,
-      `• Tổng điểm 11 cặp: VN ${{st.vnTotalPts}} – ${{st.oppTotalPts}} Đối thủ (${{st.vnTotalPts - st.oppTotalPts >= 0 ? '+' : ''}}${{st.vnTotalPts - st.oppTotalPts}})`,
-    ];
-  }} else {{
-    lines = [
-      `📊 CẬP NHẬT FPL GW${{DATA.gw}} (${{document.getElementById('lastUpdatedTxt').textContent}})`,
-      `• Tỷ số hiện tại: VN ${{st.liveW}} – ${{st.liveL}} Đối thủ (Hòa ${{st.liveD}})`,
-      `• Tỷ số kỳ vọng (xPts): VN ${{st.totalEv.toFixed(2)}} – ${{(11 - st.totalEv).toFixed(2)}} Đối thủ`,
-    ];
-  }}
-  if (activeVnSubs.length) {{
-    lines.push(isConfirmed ? `✅ Thay dự bị VN:` : `🔄 Dự bị VN đang thử:`);
-    activeVnSubs.forEach(([idx, sid]) => {{
-      const m = computedMatches[Number(idx)], s = computedVnSubs.find(x => x.id === Number(sid));
-      lines.push(`  - Cặp #${{m.no}}: ${{s.mgr}} (${{s.net}}đ) thay ${{m.vn.mgr}} (${{m.vn.net}}đ)`);
-    }});
-  }}
-  if (activeOppSubs.length) {{
-    lines.push(`🟣 Thay dự bị Đối thủ:`);
-    activeOppSubs.forEach(([idx, sid]) => {{
-      const m = computedMatches[Number(idx)], s = computedOppSubs.find(x => x.id === Number(sid));
-      lines.push(`  - Cặp #${{m.no}}: ${{s.mgr}} (${{s.net}}đ) thay ${{m.opp.mgr}} (${{m.opp.net}}đ)`);
-    }});
-  }}
-  lines.push(`🔗 Xem trực tiếp: ` + window.location.href);
-  navigator.clipboard.writeText(lines.join('\\n')).then(() => {{
-    const btn = document.getElementById('copyBtn');
-    const orig = btn.textContent;
-    btn.textContent = '✓ Đã copy! Dán vào nhóm chat';
-    setTimeout(() => btn.textContent = orig, 2500);
-  }});
-}}
 
 function renderTopPlans(activeOppLineup) {{
   const sec = document.getElementById('topPlansSection');
@@ -2046,7 +2319,6 @@ function renderAll() {{
   document.getElementById('mainTableTitle').textContent = isFinalView
     ? `Kết Quả Chung Cuộc 11 Cặp Đấu Chính Thức — GW${{DATA.gw}}`
     : `Bảng Đối chiếu 11 Cặp Đấu Chính Thức — GW${{DATA.gw}}`;
-  document.getElementById('copyBtn').textContent = isFinalView ? '📋 Copy kết quả chung cuộc' : '📋 Copy báo cáo gửi nhóm';
 
   const confirmBtn = document.getElementById('confirmBtn');
   const resetBtn = document.getElementById('resetBtn');
@@ -2119,13 +2391,14 @@ function renderAll() {{
   if (isFinalView) {{
     thead.innerHTML = `
       <tr>
-        <th>#</th><th>Vietnam Team</th><th>Điểm VN</th><th>Chênh</th><th>Kết quả</th><th>Điểm Đối thủ</th><th>Đối thủ</th><th>Thay người</th>
+        <th>#</th><th>Vietnam Team</th><th>Điểm VN</th><th>Đối thủ</th><th>Điểm Đối thủ</th><th>Chênh</th><th>Kết quả</th><th>Thay người</th>
       </tr>`;
   }} else {{
     thead.innerHTML = `
       <tr>
-        <th>#</th><th>Vietnam Team</th><th>Net → Dự kiến</th><th>Chênh (Dự kiến)</th><th>Xác suất VN Thắng</th>
-        <th>Đối thủ (Net → Dự kiến)</th><th>Khác biệt còn lại (+xPts)</th><th>Nguy cơ Dự bị ĐThủ</th><th>Thay Dự bị (VN / ĐT)</th>
+        <th>#</th><th>Vietnam Team</th><th>Net → Dự kiến</th><th>Đối thủ (Net → Dự kiến)</th>
+        <th>Chênh (Dự kiến)</th><th>Xác suất VN Thắng</th><th>Khác biệt còn lại (+xPts)</th>
+        <th>Nguy cơ Dự bị ĐThủ</th><th>Thay Dự bị (VN / ĐT)</th>
       </tr>`;
   }}
 
@@ -2158,10 +2431,10 @@ function renderAll() {{
           <td><b>${{m.no}}</b><br><button class="btn btn-view" ${{hoverBtnEvents}} onclick="openRivalsModal(${{idx}}, event)">🔍 Soi</button></td>
           <td><b>${{vn.mgr}}</b> <span class="rem">(${{vn.team}})</span>${{vn.chip ? `<span class="chip">${{vn.chip}}</span>` : ''}}${{chosenVnId ? '<span class="badge-sub-in">SUB IN</span>' : ''}}<br><span class="rem">C: ${{vn.cap}} | Overall: ${{vn.overall || '—'}}</span></td>
           <td><b style="font-size:15px; color:#38bdf8;">${{vn.net}}</b>${{vn.hits ? `<span class="hits"> (-${{vn.hits}})</span>` : ''}}</td>
+          <td><b>${{opp.mgr}}</b> ${{opp.team ? `<span class="rem">(${{opp.team}})</span>` : ''}}${{opp.chip ? `<span class="chip">${{opp.chip}}</span>` : ''}}${{chosenOppId ? '<span class="badge-opp-in">SUB IN</span>' : ''}}<br><span class="rem">C: ${{opp.cap}} | Overall: ${{opp.overall || '—'}}</span></td>
+          <td><b style="font-size:15px;">${{opp.net}}</b>${{opp.hits ? `<span class="hits"> (-${{opp.hits}})</span>` : ''}}</td>
           <td class="${{deltaCls}}" style="font-size:14.5px;">${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</td>
           <td>${{resHtml}}</td>
-          <td><b style="font-size:15px;">${{opp.net}}</b>${{opp.hits ? `<span class="hits"> (-${{opp.hits}})</span>` : ''}}</td>
-          <td><b>${{opp.mgr}}</b> ${{opp.team ? `<span class="rem">(${{opp.team}})</span>` : ''}}${{opp.chip ? `<span class="chip">${{opp.chip}}</span>` : ''}}${{chosenOppId ? '<span class="badge-opp-in">SUB IN</span>' : ''}}<br><span class="rem">C: ${{opp.cap}} | Overall: ${{opp.overall || '—'}}</span></td>
           <td>${{subParts.length ? subParts.join('') : '<span class="rem">—</span>'}}</td>
         </tr>`;
       return;
@@ -2224,14 +2497,14 @@ function renderAll() {{
           ${{chosenVnId ? `<div class="sub-note">Thay cho: ${{m.vn.mgr}} (${{m.vn.net}}đ)</div>` : ''}}
         </td>
         <td><b>${{vn.net}}</b>${{vn.hits ? `<span class="hits">(-${{vn.hits}})</span>` : ''}} → <b style="color:#38bdf8">${{vn.proj_net.toFixed(1)}}</b></td>
-        <td class="${{deltaCls}}"><div>Hiện tại: ${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</div><div>Dự kiến: ${{pr.projMargin > 0 ? '+' : ''}}${{pr.projMargin.toFixed(1)}}</div></td>
-        <td><b class="${{pwPct >= 60 ? 'win' : (pwPct <= 40 ? 'lose' : 'draw')}}">${{pwPct}}%</b> <span class="rem">(EV: ${{pr.ev.toFixed(2)}})</span><div class="bar-wrap"><div class="bar-fill" style="width:${{pwPct}}%"></div></div></td>
         <td>
           <b>${{opp.mgr}}</b> ${{opp.team ? `<span class="rem">(${{opp.team}})</span>` : ''}}${{opp.chip ? `<span class="chip">${{opp.chip}}</span>` : ''}}${{oppBadge}}<br>
           <b>${{opp.net}}</b>${{opp.hits ? `<span class="hits">(-${{opp.hits}})</span>` : ''}} → <b>${{opp.proj_net.toFixed(1)}}</b>
           <div class="rem">Còn: ${{fmtRemCount(opp.remaining)}}</div>
           ${{chosenOppId ? `<div class="opp-note">Thay cho: ${{m.opp.mgr}} (${{m.opp.net}}đ)</div>` : ''}}
         </td>
+        <td class="${{deltaCls}}"><div>Hiện tại: ${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</div><div>Dự kiến: ${{pr.projMargin > 0 ? '+' : ''}}${{pr.projMargin.toFixed(1)}}</div></td>
+        <td><b class="${{pwPct >= 60 ? 'win' : (pwPct <= 40 ? 'lose' : 'draw')}}">${{pwPct}}%</b> <span class="rem">(EV: ${{pr.ev.toFixed(2)}})</span><div class="bar-wrap"><div class="bar-fill" style="width:${{pwPct}}%"></div></div></td>
         <td><div class="diff-vn">VN: ${{pr.diffA.join(', ') || '—'}}</div><div class="diff-opp">ĐThủ: ${{pr.diffB.join(', ') || '—'}}</div></td>
         <td>${{threatHtml}}</td>
         <td>${{subCellHtml}}</td>
@@ -2311,9 +2584,10 @@ function renderSubs(list, headId, bodyId, choicesMap, isOpp, isFinalView) {{
   }}
 }}
 
-/* ================= AUTO POLLING CHỈ TRONG GIỜ THI ĐẤU ================= */
+/* ================= AUTO POLLING 45s ĐẢM BẢO TRONG GIỜ THI ĐẤU ================= */
 function isWithinMatchWindow() {{
   if (currentGwFinished) return false;
+  if (currentFixtures.some(f => f.st && !f.fin)) return true;
   const now = Date.now();
   return (DATA.live_windows || []).some(([s, e]) => now >= s && now <= e);
 }}
@@ -2329,42 +2603,40 @@ function updateLiveStatusIndicator() {{
   }}
   if (DATA.worker_url) {{
     if (btn) btn.classList.remove('hidden');
-    if (isWithinMatchWindow()) {{
-      el.innerHTML = `<span style="color:#4ade80;">• Live tự động mỗi ${{DATA.poll_seconds}}s (đang trong giờ bóng lăn)</span>`;
+    if (lastPollError) {{
+      el.innerHTML = `<span style="color:#fbbf24;">• ⚠️ Tạm gián đoạn Live (${{lastPollError}}) — tự thử lại sau ${{DATA.poll_seconds}}s</span>`;
+    }} else if (isWithinMatchWindow()) {{
+      const secLeft = nextPollAt > Date.now() ? Math.ceil((nextPollAt - Date.now()) / 1000) : DATA.poll_seconds;
+      el.innerHTML = `<span style="color:#4ade80;">• Live tự động mỗi ${{DATA.poll_seconds}}s (cập nhật sau ${{secLeft}}s)</span>`;
     }} else {{
-      el.innerHTML = `<span style="color:#94a3b8;">• Live tự động: Tạm nghỉ (ngoài giờ thi đấu)</span>`;
+      el.innerHTML = `<span style="color:#94a3b8;">• Live tự động: Sẵn sàng khi bóng lăn</span>`;
     }}
   }} else {{
     el.innerHTML = `<span style="color:#94a3b8;">• Chế độ cập nhật định kỳ</span>`;
   }}
 }}
 
-async function checkHtmlFallbackBuild() {{
-  if (currentGwFinished || window.location.protocol === 'file:' || document.visibilityState !== 'visible' || !isWithinMatchWindow()) return;
-  try {{
-    const res = await fetch(`${{window.location.pathname}}?_chk=${{Date.now()}}`, {{ cache: 'no-store' }});
-    if (!res.ok) return;
-    const html = await res.text();
-    const m = html.match(/<meta\\s+name="fpl-build"\\s+content="([^"]+)"/i);
-    if (!m || !m[1] || m[1] === DATA.build_id) return;
-    const draftCount = Object.values(vnSubChoices).filter(Boolean).length + Object.values(oppSubChoices).filter(Boolean).length;
-    if (!(!isConfirmed && draftCount > 0) && !rvPinned) window.location.reload();
-    else document.getElementById('liveToast').classList.add('show');
-  }} catch (e) {{}}
-}}
-
 function startLiveEngine() {{
   updateLiveStatusIndicator();
-  if (currentGwFinished) return;
-  if (DATA.worker_url) {{
-    if (isWithinMatchWindow()) pollLiveNow(false);
-    setInterval(() => pollLiveNow(false), (DATA.poll_seconds || 45) * 1000);
-    document.addEventListener('visibilitychange', () => {{
-      if (document.visibilityState === 'visible' && isWithinMatchWindow()) pollLiveNow(false);
-    }});
-  }} else {{
-    setInterval(checkHtmlFallbackBuild, 3 * 60 * 1000);
-  }}
+  if (currentGwFinished || !DATA.worker_url) return;
+
+  // Luôn kéo điểm mới nhất 1 lần ngay khi mở trang
+  pollLiveNow(false, true);
+
+  // Đếm ngược & tự kích hoạt mỗi 45 giây khi đang trong giờ thi đấu
+  setInterval(() => {{
+    if (currentGwFinished) return;
+    updateLiveStatusIndicator();
+    if (document.visibilityState === 'visible' && isWithinMatchWindow() && nextPollAt > 0 && Date.now() >= nextPollAt) {{
+      pollLiveNow(false, false);
+    }}
+  }}, 1000);
+
+  document.addEventListener('visibilitychange', () => {{
+    if (document.visibilityState === 'visible' && isWithinMatchWindow()) {{
+      pollLiveNow(false, false);
+    }}
+  }});
 }}
 
 recomputeAllTeams();
@@ -2401,7 +2673,7 @@ def main():
     server_vn_subs, server_opp_subs, has_server_subs_file, subs_path = load_confirmed_subs(gw)
 
     all_teams = [m["vn"] for m in matches] + [m["opp"] for m in matches] + vn_subs + opp_subs
-    print(f"File: {excel_path.name} | GW{gw} | {len(all_teams)} đội | xPts: {xpts_source} | Worker: {WORKER_URL or 'Chưa cấu hình'}")
+    print(f"File: {excel_path.name} | GW{gw} | {len(all_teams)} đội | xPts: {xpts_source} | Worker: {WORKER_URL}")
 
     with ThreadPoolExecutor(max_workers=12) as ex:
         results = list(ex.map(lambda t: fetch_team_picks(t, gw), all_teams))

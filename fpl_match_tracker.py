@@ -20,7 +20,7 @@ GITHUB_BRANCH = "main"
 
 # Dán link Cloudflare Worker của bạn vào đây để bật chế độ Live 45 giây thực sự:
 # Ví dụ: WORKER_URL = "https://fpl-live-proxy.minhduc-ttvt.workers.dev/"
-WORKER_URL = os.environ.get("FPL_WORKER_URL", "").strip()
+WORKER_URL = os.environ.get("https://fpl-live-proxy.minhduc-ttvt.workers.dev/", "").strip()
 LIVE_POLL_SECONDS = 45                       # Chu kỳ cập nhật điểm & Events Feed (giây)
 
 TARGET_GW = None                             # None = tự lấy vòng hiện tại (is_current)

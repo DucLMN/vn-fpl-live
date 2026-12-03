@@ -682,6 +682,7 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
   .fi-goal {{ background: #14532d; color: #4ade80; }}
   .fi-assist {{ background: #1e3a8a; color: #60a5fa; }}
   .fi-red {{ background: #7f1d1d; color: #fca5a5; }}
+  .fi-yellow {{ background: #713f12; color: #fde047; }}
   .fi-pen {{ background: #78350f; color: #fde047; }}
   .fi-bonus {{ background: #581c87; color: #e9d5ff; }}
   .fi-score {{ background: #334155; color: #f8fafc; }}
@@ -958,6 +959,45 @@ let computedMatches = [];
 let computedVnSubs = [];
 let computedOppSubs = [];
 let baseEvLive = 0;
+
+let serverEvents = [];
+
+function fmtEventTimeVN(ts) {{
+  if (!ts) return '';
+  const d = new Date(ts);
+  const t = d.toLocaleTimeString('vi-VN', {{ hour: '2-digit', minute: '2-digit', hour12: false }});
+  const day = d.toLocaleDateString('vi-VN', {{ day: '2-digit', month: '2-digit' }});
+  return `${{t}} ${{day}}`;
+}}
+
+function formatServerEvent(ev) {{
+  const tStr = fmtEventTimeVN(ev.ts);
+  const minTxt = ev.min ? ` • ${{ev.min}}'` : '';
+  const titleHtml = (ev.type === 'goal' && ev.assisterName)
+    ? `GOAL — ${{ev.scorerName || ev.title.replace(/^GOAL — /, '')}} <span class="feed-assist-sub">(Assist: ${{ev.assisterName}})</span>`
+    : ev.title;
+  return {{
+    ...ev,
+    title: titleHtml,
+    meta: `${{tStr}} • ${{ev.matchLabel || ''}} • ${{ev.score || ''}}${{minTxt}}`,
+    isNew: ev.ts ? (Date.now() - ev.ts <= 3 * 60 * 1000) : false,
+  }};
+}}
+
+async function fetchServerEvents(shouldRender = true) {{
+  if (!DATA.worker_url) return;
+  try {{
+    const res = await fetch(`${{DATA.worker_url}}/events?event=${{DATA.gw}}&_t=${{Date.now()}}`, {{ cache: 'no-store' }});
+    if (!res.ok) return;
+    const doc = await res.json();
+    if (doc && Array.isArray(doc.events)) {{
+      serverEvents = doc.events.map(formatServerEvent);
+      if (shouldRender) renderEventsFeed();
+    }}
+  }} catch (e) {{
+    console.warn('Fetch server events failed:', e);
+  }}
+}}
 
 let realtimeEvents = [];
 try {{
@@ -1388,6 +1428,7 @@ async function pollLiveNow(manual = false, forceOnce = false) {{
     nextPollAt = Date.now() + (DATA.poll_seconds || 45) * 1000;
     recomputeAllTeams();
     document.getElementById('lastUpdatedTxt').textContent = `${{nowClockStr()}} (Live)`;
+    fetchServerEvents(true);
     renderAll();
   }} catch (e) {{
     lastPollError = e.message || 'Lỗi kết nối';
@@ -1405,17 +1446,18 @@ function buildAllFeedEvents(activeVnLineup, activeOppLineup) {{
   const ctx = buildLiveContext(currentFixtures, currentLive);
   const derived = [];
 
+  const primaryEvents = serverEvents.length ? serverEvents : realtimeEvents;
   const rtGoalUsed = {{}};
   const rtAssistUsed = {{}};
   const seenKeys = new Set();
-  realtimeEvents.forEach(ev => {{
+  primaryEvents.forEach(ev => {{
     seenKeys.add(ev.key);
     (ev.players || []).forEach(p => {{
-      const ck = `${{ev.fxId}}_${{p.pid}}`;
-      if (p.role === 'goal') rtGoalUsed[ck] = (rtGoalUsed[ck] || 0) + 1;
-      if (p.role === 'assist') rtAssistUsed[ck] = (rtAssistUsed[ck] || 0) + 1;
-    }});
+    const ck = `${{ev.fxId}}_${{p.pid}}`;
+    if (p.role === 'goal') rtGoalUsed[ck] = (rtGoalUsed[ck] || 0) + 1;
+    if (p.role === 'assist') rtAssistUsed[ck] = (rtAssistUsed[ck] || 0) + 1;
   }});
+}});
 
   const startedFxs = [...currentFixtures].filter(f => f.st).sort((a, b) => (b.ko || 0) - (a.ko || 0));
 
@@ -1537,7 +1579,7 @@ function buildAllFeedEvents(activeVnLineup, activeOppLineup) {{
     }});
   }});
 
-  const allEvents = [...realtimeEvents, ...derived];
+  const allEvents = [...primaryEvents, ...derived];
 
   return allEvents.map(ev => {{
     const evPlayers = ev.players || (ev.pid ? [{{ pid: ev.pid, ptsUnit: ev.ptsUnit || 0, role: ev.type }}] : []);
@@ -1626,6 +1668,7 @@ function renderEventsFeed() {{
     goal: ['⚽', 'fi-goal'],
     assist: ['A', 'fi-assist'],
     red: ['🟥', 'fi-red'],
+    yellow: ['🟨', 'fi-yellow'],
     own_goal: ['OG', 'fi-red'],
     pen_save: ['🧤', 'fi-pen'],
     pen_miss: ['✕', 'fi-red'],
@@ -2689,6 +2732,7 @@ function syncLiveTimers() {{
 
 function startLiveEngine() {{
   updateLiveStatusIndicator();
+  if (DATA.worker_url) fetchServerEvents(true);
   if (currentGwFinished || !DATA.worker_url) return;
 
   // Chỉ gọi Worker ngay lúc mở trang nếu ĐANG có trận diễn ra

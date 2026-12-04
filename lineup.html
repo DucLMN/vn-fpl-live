@@ -184,11 +184,11 @@
       </table>
     </div>
 
-    <!-- ĐỀ XUẤT 4 DỰ BỊ -->
+    <!-- ĐỀ XUẤT 8 DỰ BỊ -->
     <div class="panel" style="margin-bottom:16px; border-color:#0284c7;">
       <div class="panel-head">
-        <div class="panel-title">🔄 Gợi ý 4 Dự bị VN (từ các HLV không đá chính, xếp theo xPts cao nhất)</div>
-        <span class="hint">4 người đứng đầu sẽ tự động được điền vào Hàng 15–18 khi xuất file Excel.</span>
+        <div class="panel-title">🔄 Danh sách 8 Dự bị VN (đủ 19 HLV)</div>
+        <span class="hint">Toàn bộ 8 HLV dự bị sẽ tự động xuất vào Hàng 21–28.</span>
       </div>
       <div id="subsSuggestLine" class="rem"></div>
     </div>
@@ -895,8 +895,8 @@ function renderResults() {
   }).join("");
 
   const subs = getSuggestedSubs();
-  const top4Subs = subs.slice(0, 4);
-  const subAvg = top4Subs.length ? (top4Subs.reduce((s, x) => s + x.v.projPts, 0) / top4Subs.length) : 0;
+  const top8Subs = subs.slice(0, 8);
+  const subAvg = top8Subs.length ? (top8Subs.reduce((s, x) => s + x.v.projPts, 0) / top8Subs.length) : 0;
 
   document.getElementById("summaryCards").innerHTML = `
     <div class="card">
@@ -910,9 +910,9 @@ function renderResults() {
       <div class="score-sub">Chênh lệch: <b class="${vnSumPts >= oppSumPts ? "win" : "lose"}">${vnSumPts >= oppSumPts ? "+" : ""}${(vnSumPts - oppSumPts).toFixed(1)} xPts</b></div>
     </div>
     <div class="card">
-      <div class="card-title">Sức mạnh 4 Dự bị VN đề xuất</div>
+      <div class="card-title">Sức mạnh 8 Dự bị VN đề xuất</div>
       <div class="score-big" style="color:#a5b4fc;">TB ${subAvg.toFixed(1)} xPts</div>
-      <div class="score-sub">${top4Subs.map(x => x.v.mgr).join(", ") || "—"}</div>
+      <div class="score-sub">${top8Subs.map(x => x.v.mgr).join(", ") || "—"}</div>
     </div>
     <div class="card">
       <div class="card-title">Cơ sở dữ liệu dự phóng</div>
@@ -923,14 +923,14 @@ function renderResults() {
 
   document.getElementById("subsSuggestLine").innerHTML = subs.length
     ? subs.map((x, idx) =>
-        `<span style="display:inline-block; margin:3px 8px 3px 0; padding:4px 9px; border-radius:6px; background:${idx < 4 ? "#0c4a6e" : "#1e293b"}; border:1px solid ${idx < 4 ? "#0284c7" : "#334155"};">
-          <b>${idx < 4 ? `Sub #${idx + 1}: ` : ""}${x.v.mgr}</b> (${x.v.projPts.toFixed(1)} xPts • C: ${x.v.cap ? x.v.cap.name : "—"})
+        `<span style="display:inline-block; margin:3px 8px 3px 0; padding:4px 9px; border-radius:6px; background:${idx < 8 ? "#0c4a6e" : "#1e293b"}; border:1px solid ${idx < 8 ? "#0284c7" : "#334155"};">
+          <b>${idx < 8 ? `Sub #${idx + 1}: ` : ""}${x.v.mgr}</b> (${x.v.projPts.toFixed(1)} xPts • C: ${x.v.cap ? x.v.cap.name : "—"})
         </span>`
       ).join("")
     : "Không còn dự bị dư.";
 
   const starterSet = new Set(assignments);
-  const top4SubSet = new Set(top4Subs.map(x => x.i));
+  const top8SubSet = new Set(top8Subs.map(x => x.i));
   const sortedPool = vnPool.map((v, i) => ({ v, i })).sort((a, b) => b.v.projPts - a.v.projPts);
 
   document.getElementById("vnPoolBody").innerHTML = sortedPool.map(({ v, i }, rankIdx) => {
@@ -938,7 +938,7 @@ function renderResults() {
     let roleHtml = '<span class="badge b-out">Dự phòng</span>';
     if (v.excluded) roleHtml = '<span class="badge b-out">Nghỉ vòng</span>';
     else if (starterSet.has(i)) roleHtml = `<span class="badge b-start">Đá Cặp #${assignments.indexOf(i) + 1}</span>`;
-    else if (top4SubSet.has(i)) roleHtml = '<span class="badge b-sub">4 Dự bị</span>';
+    else if (top8SubSet.has(i)) roleHtml = '<span class="badge b-sub">8 Dự bị</span>';
 
     const topStars = (v.xi || []).slice(0, 4).map(p => `${p.name}${p.mult > 1 ? "(C)" : ""}`).join(", ");
     return `
@@ -967,35 +967,77 @@ function renderResults() {
 
 function exportMatchupExcel() {
   if (!analyzed) return;
-  const top4Subs = getSuggestedSubs().slice(0, 4).map(x => x.v);
+  const top8Subs = getSuggestedSubs().slice(0, 8).map(x => x.v);
 
-  const aoa = [
-    [`VN TEAM MATCHUP — GW${targetGw}`, "", "", "", "", "", "", ""],
-    ["#", "Vietnam Manager", "Vietnam Team", "VN ID", "VS", "Opponent Manager", "Opponent Team", "Opp ID"],
-  ];
+  // Dựng đúng cấu trúc Template Score.xlsx (Hàng 1..33, Cột A..O)
+  const aoa = Array.from({ length: 33 }, () => new Array(15).fill(""));
 
-  oppList.forEach((opp, oIdx) => {
-    const vn = vnPool[assignments[oIdx]];
-    aoa.push([opp.no, vn.mgr, vn.team || "", vn.id, "vs", opp.mgr, opp.team || "", opp.id]);
-  });
+  // Hàng 7 (index 6): Bộ đếm Bonus Goal & Tiêu đề STARTING XI
+  aoa[6][0] = { f: 'COUNTIF(A9:A19,"Goal")' };
+  aoa[6][6] = "STARTING XI";
+  aoa[6][14] = { f: 'COUNTIF(O9:O19,"Goal")' };
 
-  while (aoa.length < 13) aoa.push(["", "", "", "", "", "", "", ""]);
-  aoa.push(["SUBS", "VN Substitutes", "Team", "VN ID", "", "Opp Substitutes", "Team", "Opp ID"]);
+  // Hàng 8 (index 7): Header chuẩn BTC
+  aoa[7] = ["Goal", "Win", "Gap", "ID FPL", "Player", "Squad Name", "Point", "VS", "Point", "Squad Name", "Player", "ID FPL", "Gap", "Win", "Goal"];
 
-  const maxSubRows = Math.max(top4Subs.length, oppSubsImported.length, 4);
-  for (let i = 0; i < maxSubRows; i++) {
-    const vs = top4Subs[i];
-    const os = oppSubsImported[i];
-    aoa.push([
-      `Sub ${i + 1}`,
-      vs ? vs.mgr : "", vs ? (vs.team || "") : "", vs ? vs.id : "",
-      "",
-      os ? os.mgr : "", os ? (os.team || "") : "", os ? os.id : "",
-    ]);
+  // Hàng 9..19 (index 8..18): 11 cặp đấu chính thức
+  for (let i = 0; i < 11; i++) {
+    const r = 9 + i;
+    const opp = oppList[i];
+    const vn = opp ? vnPool[assignments[i]] : null;
+    aoa[r - 1] = [
+      { f: `IF(C${r}>24,"Goal","-")` },
+      { f: `IF(G${r}>I${r},1,0)` },
+      { f: `G${r}-I${r}` },
+      vn ? vn.id : "",
+      vn ? vn.mgr : "",
+      vn ? (vn.team || "") : "",
+      0,
+      "VS",
+      0,
+      opp ? (opp.team || "") : "",
+      opp ? opp.mgr : "",
+      opp ? opp.id : "",
+      { f: `I${r}-G${r}` },
+      { f: `IF(G${r}<I${r},1,0)` },
+      { f: `IF(M${r}>24,"Goal","-")` },
+    ];
   }
 
+  // Hàng 20 (index 19): Tiêu đề BENCH PLAYER
+  aoa[19][6] = "BENCH PLAYER";
+
+  // Hàng 21..28 (index 20..27): Đầy đủ 8 dự bị VN (tổng 19 người) + tối đa 8 dự bị Đối thủ
+  for (let i = 0; i < 8; i++) {
+    const r = 21 + i;
+    const vs = top8Subs[i];
+    const os = oppSubsImported[i];
+    aoa[r - 1][3] = vs ? vs.id : "";
+    aoa[r - 1][4] = vs ? vs.mgr : "";
+    aoa[r - 1][5] = vs ? (vs.team || "") : "";
+    aoa[r - 1][6] = vs ? 0 : "";
+    aoa[r - 1][8] = os ? 0 : "";
+    aoa[r - 1][9] = os ? (os.team || "") : "";
+    aoa[r - 1][10] = os ? os.mgr : "";
+    aoa[r - 1][11] = os ? os.id : "";
+  }
+
+  // Hàng 30..33 (index 29..32): Công thức tổng kết BTC
+  aoa[29][5] = "POINT";       aoa[29][6] = { f: "SUM(B9:B19)" };                aoa[29][8] = { f: "SUM(N9:N19)" };
+  aoa[30][5] = "SCORE";       aoa[30][6] = { f: "IF(G30>I30,G30-I30,0)" };      aoa[30][8] = { f: "IF(G30<I30,I30-G30,0)" };
+  aoa[31][5] = "FINAL SCORE"; aoa[31][6] = { f: "G31+A7" };                     aoa[31][8] = { f: "I31+O7" };
+  aoa[32][5] = "Goalscorer";
+
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws["!cols"] = [{ wch: 7 }, { wch: 22 }, { wch: 22 }, { wch: 11 }, { wch: 5 }, { wch: 22 }, { wch: 22 }, { wch: 11 }];
+  ws["!merges"] = [
+    { s: { r: 6, c: 6 }, e: { r: 6, c: 8 } },
+    { s: { r: 19, c: 6 }, e: { r: 19, c: 8 } },
+  ];
+  ws["!cols"] = [
+    { wch: 7 }, { wch: 5 }, { wch: 6 }, { wch: 10 }, { wch: 22 }, { wch: 22 },
+    { wch: 7 }, { wch: 5 }, { wch: 7 }, { wch: 22 }, { wch: 22 }, { wch: 10 },
+    { wch: 6 }, { wch: 5 }, { wch: 7 },
+  ];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, `GW${targetGw}`);
   XLSX.writeFile(wb, `VN Team - Matchup - GW${targetGw}.xlsx`);
@@ -1003,18 +1045,18 @@ function exportMatchupExcel() {
 
 function copyAnnouncement() {
   if (!analyzed) return;
-  const top4Subs = getSuggestedSubs().slice(0, 4).map(x => x.v);
+  const top8Subs = getSuggestedSubs().slice(0, 8).map(x => x.v);
   const lines = [`🇻🇳 VIETNAM TEAM LINEUP — GW${targetGw}`, ""];
   oppList.forEach((opp, oIdx) => {
     const vn = vnPool[assignments[oIdx]];
     lines.push(`${opp.no}. ${vn.mgr} (${vn.id}) vs ${opp.mgr} (${opp.id})`);
   });
-  if (top4Subs.length) {
+  if (top8Subs.length) {
     lines.push("", "🔄 Substitutes:");
-    top4Subs.forEach((s, i) => lines.push(`Sub ${i + 1}: ${s.mgr} (${s.id})`));
+    top8Subs.forEach((s, i) => lines.push(`Sub ${i + 1}: ${s.mgr} (${s.id})`));
   }
   navigator.clipboard.writeText(lines.join("\n")).then(() => {
-    alert("Đã copy danh sách 11 cặp + 4 dự bị! Bạn chỉ cần dán gửi cho đối thủ / nhóm chat.");
+    alert("Đã copy danh sách 11 cặp + 8 dự bị!");
   });
 }
 

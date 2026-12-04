@@ -649,9 +649,13 @@ async function fetchWithPool(items, concurrency, fn) {
   return results;
 }
 
-async function analyzeAndOpTEAMize() {
+async function analyzeAndOptimize() {
   const vnRaw = parseRosterText(document.getElementById("vnInput").value);
-  const oppRaw = parseRosterText(document.getElementById("oppInput").value);
+  const oppAll = parseRosterText(document.getElementById("oppInput").value);
+  const oppRaw = oppAll.slice(0, 11);
+  if (oppAll.length > 11) {
+    oppSubsImported = oppAll.slice(11, 19);
+  }
 
   if (oppRaw.length < 1) { alert("Vui lòng nhập hoặc tải file Excel danh sách Đối thủ."); return; }
   if (vnRaw.length < oppRaw.length) {
@@ -1084,11 +1088,69 @@ function loadPosterAsset(inputEl, key) {
   rd.readAsDataURL(f);
 }
 
+function parseOppSubsText(text) {
+  const rows = [];
+  const seen = new Set();
+  const lines = (text || "").split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split(/[\t,;|]+/).map(s => s.trim()).filter(Boolean);
+
+    let tid = null, idIdx = -1;
+    // Tìm ID ở cuối dòng (Tên, [Đội], ID)
+    for (let i = parts.length - 1; i >= 1; i--) {
+      if (/^\d{1,9}$/.test(parts[i]) && Number(parts[i]) > 0) { idIdx = i; tid = Number(parts[i]); break; }
+    }
+    // Hoặc ID ở đầu dòng (ID, Tên, [Đội])
+    if (idIdx === -1 && parts.length >= 2 && /^\d{1,9}$/.test(parts[0]) && Number(parts[0]) > 0) {
+      idIdx = 0; tid = Number(parts[0]);
+    }
+
+    if (idIdx === -1) {
+      const mEnd = line.match(/(?:^|[\s\-–:])(\d{1,9})\s*$/);
+      const mStart = line.match(/^(\d{3,9})[\s\-–:]+(.+)$/);
+      if (mEnd && Number(mEnd[1]) > 0) {
+        tid = Number(mEnd[1]);
+        const mgr = line.slice(0, mEnd.index).replace(/^[\d.\-#)\s]+/, "").replace(/[-–:,\s]+$/, "").trim();
+        if (!seen.has(tid)) { seen.add(tid); rows.push({ mgr: mgr || `ID ${tid}`, team: "", id: tid }); }
+      } else if (mStart && Number(mStart[1]) > 0) {
+        tid = Number(mStart[1]);
+        if (!seen.has(tid)) { seen.add(tid); rows.push({ mgr: mStart[2].trim() || `ID ${tid}`, team: "", id: tid }); }
+      }
+      continue;
+    }
+
+    if (seen.has(tid)) continue;
+    seen.add(tid);
+    const others = parts.filter((_, idx) => idx !== idIdx).filter((v, idx) => !(idx === 0 && /^\d{1,2}$/.test(v)));
+    rows.push({ mgr: others[0] || `ID ${tid}`, team: others[1] || "", id: tid });
+  }
+  return rows.slice(0, 8);
+}
+
 function openPosterModal() {
   if (!analyzed) { alert("Hãy chạy phân tích đội hình trước."); return; }
+  const subsEl = document.getElementById("pAwaySubs");
+  if (subsEl && oppSubsImported.length && !subsEl.value.trim()) {
+    subsEl.value = oppSubsImported.map(x => x.team ? `${x.mgr}, ${x.team}, ${x.id}` : `${x.mgr}, ${x.id}`).join("\n");
+  }
   document.getElementById("posterModal").classList.remove("hidden");
   renderFrozenPoster();
 }
+
+async function renderFrozenPoster() {
+  const subsEl = document.getElementById("pAwaySubs");
+  if (subsEl) oppSubsImported = parseOppSubsText(subsEl.value);
+
+  const homeName = document.getElementById("pHomeName").value.trim().toUpperCase();
+  const homeMgr = document.getElementById("pHomeMgr").value.trim();
+  const homeId = document.getElementById("pHomeId").value.trim();
+  const awayName = document.getElementById("pAwayName").value.trim().toUpperCase();
+  const awayMgr = document.getElementById("pAwayMgr").value.trim();
+  const awayId = document.getElementById("pAwayId").value.trim();
+
+  const subs8 = getSuggestedSubs().slice(0, 8).map(x => x.v);
 
 async function renderFrozenPoster() {
   const homeName = document.getElementById("pHomeName").value.trim().toUpperCase();
@@ -1249,6 +1311,12 @@ initPage();
       <input type="text" id="pAwayName" value="OPPONENT TEAM" placeholder="Tên đội Đối thủ" style="width:190px;">
       <input type="text" id="pAwayMgr" value="" placeholder="Đội trưởng ĐT" style="width:140px;">
       <input type="text" id="pAwayId" value="" placeholder="ID Mgr ĐT" style="width:82px;">
+    </div>
+    <div style="margin-bottom:10px;">
+      <div class="hint" style="margin-bottom:4px;">
+        <b>Danh sách dự bị Đối thủ (3–8 người):</b> tự nạp nếu file/ô Đối thủ có sẵn, hoặc dán trực tiếp mỗi dòng 1 người dạng <code>Tên, ID</code> hay <code>ID, Tên</code> (copy thẳng từ Excel/Zalo/WhatsApp).
+      </div>
+      <textarea id="pAwaySubs" style="min-height:92px;" placeholder="Ví dụ:&#10;Jimmy Santoso, 904462&#10;Yudha Mustafa, 21735&#10;Surya Hadi Maja, 2076892"></textarea>
     </div>
     <div class="row-flex" style="margin-bottom:12px;">
       <label class="file-label">🧊 Chọn ảnh nền Frozen Throne<input type="file" accept="image/*" onchange="loadPosterAsset(this, 'bg')"></label>

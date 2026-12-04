@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>FPL Captain Tool — Tư vấn Xếp Đội Hình & Ghép Cặp Trước Deadline</title>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;900&display=swap" rel="stylesheet">
 <style>
   * { box-sizing: border-box; }
   body { font-family: Inter, Segoe UI, Arial, sans-serif; background: #0f172a; color: #e2e8f0; margin: 16px; }
@@ -136,14 +137,14 @@
       <label class="rem"><b>Vòng đấu (GW):</b></label>
       <input type="number" id="targetGwInput" style="width:74px;" placeholder="Tự động">
       <label class="rem" style="margin-left:6px;"><b>Chiến lược ghép cặp:</b></label>
-      <select id="strategyMode" onchange="if(analyzed) runOptimize()">
+      <select id="strategyMode" onchange="if(analyzed) runOpTEAMize()">
         <option value="max_ev">🏆 Tối ưu Tổng EV 11 cặp (Điền Kỵ đua ngựa)</option>
         <option value="keep_2_subs">🛡️ Tối ưu EV nhưng giữ 2 dự bị mạnh nhất (đánh úp)</option>
         <option value="top11_ev">💪 Chỉ chọn Top 11 xPts VN rồi ghép tối ưu</option>
       </select>
     </div>
     <div class="row-flex">
-      <button class="btn btn-green" id="analyzeBtn" onclick="analyzeAndOptimize()">🚀 Phân tích xPts &amp; Đề xuất Ghép cặp</button>
+      <button class="btn btn-green" id="analyzeBtn" onclick="analyzeAndOpTEAMize()">🚀 Phân tích xPts &amp; Đề xuất Ghép cặp</button>
     </div>
   </div>
 
@@ -157,9 +158,10 @@
     <div class="panel-head" style="margin-top:8px;">
       <h2 style="margin:0;">📋 Đề xuất 11 Cặp Đấu Chính Thức — GW<span id="resGwLabel"></span></h2>
       <div class="row-flex">
-        <button class="btn btn-purple" onclick="runOptimize()">🔄 Chạy tối ưu lại (giữ cặp đã khóa)</button>
+        <button class="btn btn-purple" onclick="runOpTEAMize()">🔄 Chạy tối ưu lại (giữ cặp đã khóa)</button>
         <button class="btn btn-teal" onclick="copyAnnouncement()">📋 Copy đội hình gửi Đối thủ</button>
         <button class="btn btn-green" onclick="exportMatchupExcel()">📥 Xuất Excel chuẩn (matchups/)</button>
+        <button class="btn" style="background:#0284c7;" onclick="openPosterModal()">❄️ Tạo ảnh Line-Up (Frozen Throne)</button>
       </div>
     </div>
     <div class="hint" style="margin-bottom:8px;">
@@ -196,7 +198,7 @@
     <!-- BẢNG SỨC MẠNH 19 HLV VN (CHO PHÉP NHẬP CHIP / +xPts / BÁO NGHỈ) -->
     <div class="panel-head">
       <h2 style="margin:0;">🇻🇳 Bảng Đánh giá 19 HLV Vietnam Team (Nhập Chip / Điều chỉnh trước khi ghép lại)</h2>
-      <button class="btn btn-purple btn-sm" onclick="runOptimize()">⚡ Cập nhật &amp; Ghép cặp lại</button>
+      <button class="btn btn-purple btn-sm" onclick="runOpTEAMize()">⚡ Cập nhật &amp; Ghép cặp lại</button>
     </div>
     <div class="hint" style="margin-bottom:8px;">
       Nếu biết thành viên nào vòng này dùng <b>Triple Captain (TC)</b>, <b>Bench Boost (BB)</b>, <b>Free Hit (+đ)</b> hoặc <b>bận/nghỉ vòng này</b>, hãy chỉnh ngay ở bảng dưới rồi bấm <i>Cập nhật &amp; Ghép cặp lại</i>.
@@ -644,7 +646,7 @@ async function fetchWithPool(items, concurrency, fn) {
   return results;
 }
 
-async function analyzeAndOptimize() {
+async function analyzeAndOpTEAMize() {
   const vnRaw = parseRosterText(document.getElementById("vnInput").value);
   const oppRaw = parseRosterText(document.getElementById("oppInput").value);
 
@@ -740,7 +742,7 @@ async function analyzeAndOptimize() {
     document.getElementById("resGwLabel").textContent = targetGw;
     document.getElementById("resultArea").classList.remove("hidden");
     setStatus(`4/4: Hoàn tất! Đã tối ưu ghép ${oppList.length} cặp đấu từ ${vnPool.length} HLV VN (Nguồn: ${xptsSourceLabel}).`);
-    runOptimize();
+    runOpTEAMize();
   } catch (err) {
     setStatus(`❌ Lỗi: ${err.message}`);
     alert(err.message);
@@ -756,7 +758,7 @@ function recalcVnMember(vIdx) {
   v.xi = best.active; v.cap = best.cap; v.projPts = best.projPts;
 }
 
-function runOptimize() {
+function runOpTEAMize() {
   if (!analyzed) return;
   vnPool.forEach((_, i) => recalcVnMember(i));
 
@@ -1059,8 +1061,205 @@ function copyAnnouncement() {
     alert("Đã copy danh sách 11 cặp + 8 dự bị!");
   });
 }
+const posterAssets = {
+  bg: localStorage.getItem("ft_poster_bg") || "",
+  homeLogo: localStorage.getItem("ft_poster_home_logo") || "",
+  awayLogo: "",
+};
+let lastPosterDataUrl = "";
+
+function loadPosterAsset(inputEl, key) {
+  const f = inputEl.files && inputEl.files[0];
+  if (!f) return;
+  const rd = new FileReader();
+  rd.onload = e => {
+    posterAssets[key] = e.target.result;
+    if (key === "bg") try { localStorage.setItem("ft_poster_bg", e.target.result); } catch (_) {}
+    if (key === "homeLogo") try { localStorage.setItem("ft_poster_home_logo", e.target.result); } catch (_) {}
+    renderFrozenPoster();
+  };
+  rd.readAsDataURL(f);
+}
+
+function openPosterModal() {
+  if (!analyzed) { alert("Hãy chạy phân tích đội hình trước."); return; }
+  document.getElementById("posterModal").classList.remove("hidden");
+  renderFrozenPoster();
+}
+
+async function renderFrozenPoster() {
+  const homeName = document.getElementById("pHomeName").value.trim().toUpperCase();
+  const homeMgr = document.getElementById("pHomeMgr").value.trim();
+  const homeId = document.getElementById("pHomeId").value.trim();
+  const awayName = document.getElementById("pAwayName").value.trim().toUpperCase();
+  const awayMgr = document.getElementById("pAwayMgr").value.trim();
+  const awayId = document.getElementById("pAwayId").value.trim();
+
+  const subs8 = getSuggestedSubs().slice(0, 8).map(x => x.v);
+  const stage = document.getElementById("posterStage");
+  const bgStyle = posterAssets.bg
+    ? `background: url('${posterAssets.bg}') center/cover no-repeat;`
+    : `background: radial-gradient(circle at 50% 25%, #0c4a6e 0%, #082f49 40%, #020617 100%);`;
+
+  const logoTag = (src, fallback) => src
+    ? `<img src="${src}" style="width:118px; height:118px; object-fit:contain; filter:drop-shadow(0 0 12px rgba(56,189,248,0.65));">`
+    : `<div style="width:110px; height:110px; border-radius:50%; border:2px solid #38bdf8; display:flex; align-items:center; justify-content:center; font-family:Cinzel,serif; font-weight:900; font-size:28px; color:#bae6fd; background:rgba(15,23,42,0.75);">${fallback}</div>`;
+
+  const starterRows = Array.from({ length: 11 }, (_, i) => {
+    const opp = oppList[i] || { id: "", mgr: "" };
+    const vn = oppList[i] ? vnPool[assignments[i]] : { id: "", mgr: "" };
+    const bg = i % 2 === 0 ? "rgba(8,25,46,0.78)" : "rgba(12,36,64,0.78)";
+    return `<tr style="background:${bg};">
+      <td style="text-align:center; color:#7dd3fc; font-weight:700;">${vn.id}</td>
+      <td style="text-align:center; font-weight:700; color:#f8fafc;">${vn.mgr}</td>
+      <td style="width:48px;"></td><td style="width:36px; text-align:center; color:#38bdf8; font-weight:800;">VS</td><td style="width:48px;"></td>
+      <td style="text-align:center; font-weight:700; color:#f8fafc;">${opp.mgr}</td>
+      <td style="text-align:center; color:#7dd3fc; font-weight:700;">${opp.id}</td>
+    </tr>`;
+  }).join("");
+
+  const benchRows = Array.from({ length: 8 }, (_, i) => {
+    const vs = subs8[i] || { id: "", mgr: "" };
+    const os = oppSubsImported[i] || { id: "", mgr: "" };
+    const bg = i % 2 === 0 ? "rgba(10,20,38,0.80)" : "rgba(15,30,52,0.80)";
+    return `<tr style="background:${bg};">
+      <td style="text-align:center; color:#93c5fd;">${vs.id}</td>
+      <td style="text-align:center; color:#e2e8f0; font-weight:600;">${vs.mgr}</td>
+      <td></td><td style="text-align:center; color:#64748b;">—</td><td></td>
+      <td style="text-align:center; color:#e2e8f0; font-weight:600;">${os.mgr}</td>
+      <td style="text-align:center; color:#93c5fd;">${os.id}</td>
+    </tr>`;
+  }).join("");
+
+  stage.innerHTML = `
+  <div style="width:960px; height:1280px; ${bgStyle} padding:36px 46px 28px; display:flex; flex-direction:column; justify-content:space-between; color:#e2e8f0; font-family:Inter,Segoe UI,Arial,sans-serif;">
+    <!-- HEADER -->
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+      <div style="width:210px; text-align:center;">
+        ${logoTag(posterAssets.homeLogo, "VN")}
+        <div style="font-family:Cinzel,serif; font-size:13px; font-weight:900; color:#e0f2fe; margin-top:4px; text-shadow:0 0 8px #0284c7;">${homeName}</div>
+      </div>
+      <div style="text-align:center; flex:1;">
+        <div style="font-family:Cinzel,serif; font-size:20px; font-weight:700; letter-spacing:4px; color:#7dd3fc;">LINE-UP • GW${targetGw}</div>
+        <div style="font-family:Cinzel,serif; font-size:50px; font-weight:900; line-height:1.05; color:#f0f9ff; text-shadow:0 0 18px #38bdf8, 0 3px 0 #0c4a6e;">STARTING <span style="color:#38bdf8;">XI</span></div>
+      </div>
+      <div style="width:210px; text-align:center;">
+        ${logoTag(posterAssets.awayLogo, "VS")}
+        <div style="font-family:Cinzel,serif; font-size:13px; font-weight:900; color:#e0f2fe; margin-top:4px; text-shadow:0 0 8px #0284c7;">${awayName}</div>
+      </div>
+    </div>
+
+    <!-- TEAM HOME / TEAM AWAY (CAPTAIN ROW) -->
+    <table style="width:100%; border-collapse:collapse; border:1.5px solid #38bdf8; box-shadow:0 0 16px rgba(56,189,248,0.28); font-size:13px;">
+      <tr>
+        <td colspan="2" style="background:linear-gradient(90deg,#0c4a6e,#0369a1); text-align:center; font-weight:800; color:#f0f9ff; padding:5px; border:1px solid #38bdf8;">TEAM HOME — ${homeName}</td>
+        <td rowspan="3" style="width:80px; background:rgba(15,23,42,0.9); text-align:center; font-family:Cinzel,serif; font-weight:900; font-size:18px; color:#38bdf8; border:1px solid #38bdf8;">VS</td>
+        <td colspan="2" style="background:linear-gradient(90deg,#0369a1,#0c4a6e); text-align:center; font-weight:800; color:#f0f9ff; padding:5px; border:1px solid #38bdf8;">TEAM AWAY — ${awayName}</td>
+      </tr>
+      <tr style="background:rgba(2,132,199,0.45); color:#bae6fd; font-weight:700; text-align:center;">
+        <td style="width:92px; padding:4px; border:1px solid #38bdf8;">ID FPL</td>
+        <td style="padding:4px; border:1px solid #38bdf8;">Name Mgr</td>
+        <td style="padding:4px; border:1px solid #38bdf8;">Name Mgr</td>
+        <td style="width:92px; padding:4px; border:1px solid #38bdf8;">ID FPL</td>
+      </tr>
+      <tr style="background:rgba(8,25,46,0.88); font-weight:700; text-align:center; color:#ffffff;">
+        <td style="padding:5px; border:1px solid #38bdf8; color:#7dd3fc;">${homeId}</td>
+        <td style="padding:5px; border:1px solid #38bdf8;">${homeMgr}</td>
+        <td style="padding:5px; border:1px solid #38bdf8;">${awayMgr}</td>
+        <td style="padding:5px; border:1px solid #38bdf8; color:#7dd3fc;">${awayId}</td>
+      </tr>
+    </table>
+
+    <!-- STARTING XI (11 ROWS) -->
+    <table style="width:100%; border-collapse:collapse; border:1.5px solid #38bdf8; box-shadow:0 0 18px rgba(56,189,248,0.25); font-size:13.5px;">
+      <thead>
+        <tr style="background:linear-gradient(90deg,#075985,#0284c7,#075985); color:#f0f9ff; font-weight:800; text-align:center;">
+          <th style="width:92px; padding:6px; border:1px solid #38bdf8; text-align:center;">ID FPL</th>
+          <th style="padding:6px; border:1px solid #38bdf8; text-align:center;">Name Players</th>
+          <th style="width:48px; padding:6px; border:1px solid #38bdf8; text-align:center; color:#fde047;">POIN</th>
+          <th style="width:36px; padding:6px; border:1px solid #38bdf8; text-align:center;">VS</th>
+          <th style="width:48px; padding:6px; border:1px solid #38bdf8; text-align:center; color:#fde047;">POIN</th>
+          <th style="padding:6px; border:1px solid #38bdf8; text-align:center;">Name Players</th>
+          <th style="width:92px; padding:6px; border:1px solid #38bdf8; text-align:center;">ID FPL</th>
+        </tr>
+      </thead>
+      <tbody style="[&_td]:padding:5px;">${starterRows}</tbody>
+    </table>
+
+    <!-- BENCH PLAYERS (8 ROWS) -->
+    <table style="width:100%; border-collapse:collapse; border:1.5px solid #0284c7; font-size:13px;">
+      <thead>
+        <tr style="background:linear-gradient(90deg,#1e3a8a,#0369a1,#1e3a8a); color:#e0f2fe; font-weight:800; text-align:center;">
+          <th style="width:92px; padding:5px; border:1px solid #0284c7; text-align:center;">ID FPL</th>
+          <th style="padding:5px; border:1px solid #0284c7; text-align:center;">Name Players Bench</th>
+          <th style="width:48px; padding:5px; border:1px solid #0284c7; text-align:center; color:#fde047;">POIN</th>
+          <th style="width:36px; padding:5px; border:1px solid #0284c7; text-align:center;">VS</th>
+          <th style="width:48px; padding:5px; border:1px solid #0284c7; text-align:center; color:#fde047;">POIN</th>
+          <th style="padding:5px; border:1px solid #0284c7; text-align:center;">Name Players Bench</th>
+          <th style="width:92px; padding:5px; border:1px solid #0284c7; text-align:center;">ID FPL</th>
+        </tr>
+      </thead>
+      <tbody>${benchRows}</tbody>
+    </table>
+
+    <!-- FOOTER -->
+    <div style="display:flex; align-items:center; justify-content:space-between; padding:4px 12px 0;">
+      <div style="font-family:Cinzel,serif; font-size:26px; font-weight:900; color:#e0f2fe; text-shadow:0 0 10px #38bdf8;">énteka+ <span style="color:#38bdf8;">26/27</span></div>
+      <div style="font-family:Cinzel,serif; font-size:15px; font-weight:700; color:#93c5fd; letter-spacing:2px;">THE FROZEN THRONE EDITION</div>
+      <div style="font-family:Cinzel,serif; font-size:26px; font-weight:900; color:#e0f2fe; text-shadow:0 0 10px #38bdf8;">énteka+ <span style="color:#38bdf8;">26/27</span></div>
+    </div>
+  </div>`;
+
+  // Căn padding đồng đều cho ô bảng bên trong stage
+  stage.querySelectorAll("tbody td").forEach(td => {
+    td.style.padding = "5px 6px";
+    td.style.border = "1px solid rgba(56,189,248,0.45)";
+  });
+
+  const canvas = await html2canvas(stage, { scale: 2, useCORS: true, logging: false });
+  lastPosterDataUrl = canvas.toDataURL("image/png");
+  document.getElementById("posterImg").src = lastPosterDataUrl;
+}
+
+function downloadFrozenPoster() {
+  if (!lastPosterDataUrl) return;
+  const a = document.createElement("a");
+  a.href = lastPosterDataUrl;
+  a.download = `Lineup_GW${targetGw}_FrozenThrone.png`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
 
 initPage();
 </script>
+<div id="posterModal" class="hidden" style="position:fixed; inset:0; background:rgba(2,6,23,0.85); z-index:9999; overflow:auto; padding:18px;">
+  <div style="max-width:960px; margin:0 auto; background:#0f172a; border:1px solid #38bdf8; border-radius:14px; padding:16px;">
+    <div class="panel-head">
+      <div class="panel-title">❄️ Tạo ảnh Line-Up — Phong cách Warcraft III: The Frozen Throne</div>
+      <button class="btn btn-gray btn-sm" onclick="document.getElementById('posterModal').classList.add('hidden')">✕ Đóng</button>
+    </div>
+    <div class="row-flex" style="margin-bottom:10px;">
+      <input type="text" id="pHomeName" value="VIETNAM GOLDEN WARRIORS" placeholder="Tên đội VN" style="width:210px;">
+      <input type="text" id="pHomeMgr" value="Lê Ngọc Minh Đức" placeholder="Đội trưởng VN" style="width:155px;">
+      <input type="text" id="pHomeId" value="5772" placeholder="ID Mgr VN" style="width:82px;">
+      <input type="text" id="pAwayName" value="OPPONENT TEAM" placeholder="Tên đội Đối thủ" style="width:190px;">
+      <input type="text" id="pAwayMgr" value="" placeholder="Đội trưởng ĐT" style="width:140px;">
+      <input type="text" id="pAwayId" value="" placeholder="ID Mgr ĐT" style="width:82px;">
+    </div>
+    <div class="row-flex" style="margin-bottom:12px;">
+      <label class="file-label">🧊 Chọn ảnh nền Frozen Throne<input type="file" accept="image/*" onchange="loadPosterAsset(this, 'bg')"></label>
+      <label class="file-label">🇻🇳 Logo VN<input type="file" accept="image/*" onchange="loadPosterAsset(this, 'homeLogo')"></label>
+      <label class="file-label">🛡️ Logo Đối thủ<input type="file" accept="image/*" onchange="loadPosterAsset(this, 'awayLogo')"></label>
+      <button class="btn btn-green" onclick="renderFrozenPoster()">⚡ Dựng ảnh</button>
+      <button class="btn btn-teal" onclick="downloadFrozenPoster()">⬇️ Tải ảnh PNG</button>
+    </div>
+    <div id="posterPreviewBox" style="text-align:center; background:#020617; padding:12px; border-radius:10px;">
+      <img id="posterImg" style="max-width:100%; max-height:72vh; border-radius:8px; border:1px solid #1e3a8a;" alt="Nhấn Dựng ảnh để xem trước">
+    </div>
+  </div>
+</div>
+<div id="posterStage" style="position:fixed; left:-99999px; top:0; width:960px; height:1280px; overflow:hidden;"></div>
+ 
 </body>
 </html>

@@ -728,7 +728,7 @@ async function analyzeAndOpTEAMize() {
     setStatus("1/4: Đang tải dữ liệu Premier League & Solio Analytics...");
     const [bsRes, solioRes] = await Promise.all([
       fetch(`${WORKER_URL}/bootstrap-static`),
-      fetch(`${WORKER_URL}/solio`).catch(() => null),
+      fetch(`${WORKER_URL}/solio?_t=${Date.now()}`).catch(() => null),
     ]);
     if (!bsRes.ok) throw new Error(`Không gọi được Worker /bootstrap-static (HTTP ${bsRes.status}).`);
     const bs = await bsRes.json();
@@ -747,14 +747,26 @@ async function analyzeAndOpTEAMize() {
     const fixtures = await fxRes.json();
 
     let solioObj = { xpts: {}, teamProj: {} };
+    let solioInfoNote = "";
     if (solioRes && solioRes.ok) {
-      try {
-        const sJson = await solioRes.json();
-        solioObj = extractSolio(sJson, targetGw, bs);
-      } catch (e) {}
-    }
-    const solioCnt = Object.keys(solioObj.xpts).length;
-    xptsSourceLabel = solioCnt >= 5 ? `Solio Analytics (${solioCnt} top + FPL Model)` : "FPL Model (xG/xA + ep_next)";
+    try {
+     const sJson = await solioRes.json();
+     const sGw = sJson.gameweek || sJson.gw;
+     const sTime = sJson.generatedAt
+       ? new Date(sJson.generatedAt).toLocaleString("vi-VN", {
+           hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit", hour12: false
+         })
+       : "";
+     solioObj = extractSolio(sJson, targetGw, bs);
+     const cnt = Object.keys(solioObj.xpts).length;
+     if (cnt >= 5) {
+       solioInfoNote = `Solio GW${sGw} (${sTime} VN) • ${cnt} top + FPL Model`;
+     } else if (sGw && Number(sGw) !== Number(targetGw)) {
+       solioInfoNote = `⚠️ Solio mới ở GW${sGw} (${sTime}), chưa có GW${targetGw} → đang dùng FPL Model`;
+     }
+   } catch (e) {}
+   }
+    xptsSourceLabel = solioInfoNote || "FPL Model (xG/xA + ep_next)";
     playersMap = buildPlayersXpts(bs, fixtures, solioObj);
 
     const allFetch = [

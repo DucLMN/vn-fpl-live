@@ -97,27 +97,58 @@ def load_confirmed_subs(gw):
 
 
 def read_excel(filepath):
+    """Tự động nhận diện cả mẫu cũ (cột D/H, hàng 3–13) và mẫu BTC Template Score.xlsx (cột D/L, hàng 9–19 & 21–28)."""
     wb = openpyxl.load_workbook(filepath, data_only=True)
     ws = wb.active
     matches, vn_subs, opp_subs = [], [], []
 
-    # 11 cặp đấu chính thức: Hàng 3 -> Hàng 13 (Cột D = 4, Cột H = 8)
+    def parse_id(val):
+        if val is None:
+            return None
+        s = str(val).strip()
+        if s.endswith(".0"):
+            s = s[:-2]
+        return int(s) if s.isdigit() and int(s) > 0 else None
+
+    d8 = str(ws.cell(8, 4).value or "").strip().lower()
+    l8 = str(ws.cell(8, 12).value or "").strip().lower()
+    is_btc_template = ("id" in d8 and "id" in l8) or any(parse_id(ws.cell(r, 12).value) for r in range(9, 20))
+
+    if is_btc_template:
+        no = 1
+        for r in range(9, 20):
+            vn_id, opp_id = parse_id(ws.cell(r, 4).value), parse_id(ws.cell(r, 12).value)
+            if vn_id and opp_id:
+                matches.append({
+                    "no": no,
+                    "vn": {"mgr": str(ws.cell(r, 5).value or "").strip(), "team": str(ws.cell(r, 6).value or "").strip(), "id": vn_id},
+                    "opp": {"mgr": str(ws.cell(r, 11).value or "").strip(), "team": str(ws.cell(r, 10).value or "").strip(), "id": opp_id},
+                })
+                no += 1
+        for r in range(21, ws.max_row + 1):
+            if str(ws.cell(r, 6).value or "").strip().upper() in ("POINT", "SCORE", "FINAL SCORE", "GOALSCORER"):
+                break
+            vn_id, opp_id = parse_id(ws.cell(r, 4).value), parse_id(ws.cell(r, 12).value)
+            if vn_id:
+                vn_subs.append({"mgr": str(ws.cell(r, 5).value or "").strip(), "team": str(ws.cell(r, 6).value or "").strip(), "id": vn_id})
+            if opp_id:
+                opp_subs.append({"mgr": str(ws.cell(r, 11).value or "").strip(), "team": str(ws.cell(r, 10).value or "").strip(), "id": opp_id})
+        return matches, vn_subs, opp_subs
+
     for r in range(3, 14):
-        vn_id, opp_id = ws.cell(r, 4).value, ws.cell(r, 8).value
+        vn_id, opp_id = parse_id(ws.cell(r, 4).value), parse_id(ws.cell(r, 8).value)
         if vn_id and opp_id:
             matches.append({
                 "no": ws.cell(r, 1).value,
-                "vn": {"mgr": str(ws.cell(r, 2).value or ""), "team": str(ws.cell(r, 3).value or ""), "id": int(vn_id)},
-                "opp": {"mgr": str(ws.cell(r, 6).value or ""), "team": str(ws.cell(r, 7).value or ""), "id": int(opp_id)},
+                "vn": {"mgr": str(ws.cell(r, 2).value or "").strip(), "team": str(ws.cell(r, 3).value or "").strip(), "id": vn_id},
+                "opp": {"mgr": str(ws.cell(r, 6).value or "").strip(), "team": str(ws.cell(r, 7).value or "").strip(), "id": opp_id},
             })
-
-    # Dự bị: Từ Hàng 15 trở đi
     for r in range(15, ws.max_row + 1):
-        if ws.cell(r, 4).value:
-            vn_subs.append({"mgr": str(ws.cell(r, 2).value or ""), "team": str(ws.cell(r, 3).value or ""), "id": int(ws.cell(r, 4).value)})
-        if ws.cell(r, 8).value:
-            opp_subs.append({"mgr": str(ws.cell(r, 6).value or ""), "team": str(ws.cell(r, 7).value or ""), "id": int(ws.cell(r, 8).value)})
-
+        vn_id, opp_id = parse_id(ws.cell(r, 4).value), parse_id(ws.cell(r, 8).value)
+        if vn_id:
+            vn_subs.append({"mgr": str(ws.cell(r, 2).value or "").strip(), "team": str(ws.cell(r, 3).value or "").strip(), "id": vn_id})
+        if opp_id:
+            opp_subs.append({"mgr": str(ws.cell(r, 6).value or "").strip(), "team": str(ws.cell(r, 7).value or "").strip(), "id": opp_id})
     return matches, vn_subs, opp_subs
 
 
@@ -1731,8 +1762,8 @@ async function captureSummaryImage() {{
 
     const isFinalView = currentGwFinished && !editFinalSubs;
     const scoreLine = isFinalView
-      ? `CHUNG CUỘC: VN ${{st.liveW}} – ${{st.liveL}} Đối thủ (Hòa ${{st.liveD}}) • Tổng điểm: ${{st.vnTotalPts}} – ${{st.oppTotalPts}}`
-      : `Tỷ số: VN ${{st.liveW}} – ${{st.liveL}} Đối thủ (Hòa ${{st.liveD}}) • Kỳ vọng (xPts): ${{st.totalEv.toFixed(2)}} – ${{(11 - st.totalEv).toFixed(2)}}`;
+      ? `FINAL SCORE: VN ${{st.liveVnFinal}} – ${{st.liveOppFinal}} Đối thủ (Score ${{st.liveVnScore}}–${{st.liveOppScore}} • Goal ≥25đ: +${{st.liveVnGoals}}/+${{st.liveOppGoals}} • Cặp ${{st.liveW}}-${{st.liveD}}-${{st.liveL}})`
+      : `FINAL SCORE: VN ${{st.liveVnFinal}} – ${{st.liveOppFinal}} Đối thủ (Cặp ${{st.liveW}}–${{st.liveL}}, Hòa ${{st.liveD}} • Goal +${{st.liveVnGoals}}/+${{st.liveOppGoals}}) • Dự kiến: ${{st.expVnFinal.toFixed(1)}}–${{st.expOppFinal.toFixed(1)}}`;
 
     const vnSubEntries = Object.entries(vnSubChoices);
     const oppSubEntries = Object.entries(oppSubChoices);
@@ -1965,15 +1996,17 @@ function calcMatchProbs(teamA, teamB) {{
   }});
 
   const projMargin = (teamA.net - teamB.net) + expDiff;
-  let pw, pd, pl;
+  let pw, pd, pl, pVnGoal, pOppGoal;
   if (varRem === 0) {{
     pw = projMargin > 0 ? 1 : 0; pd = projMargin === 0 ? 1 : 0; pl = projMargin < 0 ? 1 : 0;
+    pVnGoal = projMargin > 24 ? 1 : 0; pOppGoal = projMargin < -24 ? 1 : 0;
   }} else {{
     const sd = Math.sqrt(varRem);
     const cdf = x => 0.5 * (1 + erf((x - projMargin) / (sd * Math.SQRT2)));
     pw = 1 - cdf(0.5); pd = cdf(0.5) - cdf(-0.5); pl = cdf(-0.5);
+    pVnGoal = 1 - cdf(24.5); pOppGoal = cdf(-24.5);
   }}
-  return {{ projMargin, pw, pd, pl, ev: pw + 0.5 * pd, diffA, diffB }};
+  return {{ projMargin, pw, pd, pl, ev: pw + 0.5 * pd, pVnGoal, pOppGoal, diffA, diffB }};
 }}
 
 function analyzeOppAmbush(activeVnLineup, activeOppLineup, usedOppChoices) {{
@@ -2447,6 +2480,7 @@ function renderAll() {{
   }}
 
   let liveW = 0, liveD = 0, liveL = 0, totalEv = 0, vnTotalPts = 0, oppTotalPts = 0;
+  let liveVnGoals = 0, liveOppGoals = 0, expVnGoals = 0, expOppGoals = 0;
   const tbody = document.getElementById('matchBody');
   tbody.innerHTML = '';
 
@@ -2458,7 +2492,13 @@ function renderAll() {{
     const liveDelta = vn.net - opp.net;
     vnTotalPts += vn.net; oppTotalPts += opp.net;
     if (liveDelta > 0) liveW++; else if (liveDelta < 0) liveL++; else liveD++;
-
+    const isVnGoal = liveDelta > 24;
+    const isOppGoal = liveDelta < -24;
+    if (isVnGoal) liveVnGoals++;
+    if (isOppGoal) liveOppGoals++;
+    const goalBadgeHtml = isVnGoal
+      ? '<div><span class="badge-sub-in" style="margin-left:0;">⚽ VN +1 GOAL</span></div>'
+      : (isOppGoal ? '<div><span class="badge-warn" style="margin-top:2px;">⚽ ĐT +1 GOAL</span></div>' : '');
     const hoverBtnEvents = `onmouseenter="scheduleShowRivals(${{idx}})" onmouseleave="scheduleHideRivals()"`;
     const oppRowMark = chosenOppId ? 'opp-sub-row' : '';
 
@@ -2477,7 +2517,7 @@ function renderAll() {{
           <td><b style="font-size:15px; color:#38bdf8;">${{vn.net}}</b>${{vn.hits ? `<span class="hits"> (-${{vn.hits}})</span>` : ''}}</td>
           <td><b>${{opp.mgr}}</b> ${{opp.team ? `<span class="rem">(${{opp.team}})</span>` : ''}}${{opp.chip ? `<span class="chip">${{opp.chip}}</span>` : ''}}${{chosenOppId ? '<span class="badge-opp-in">SUB IN</span>' : ''}}<br><span class="rem">C: ${{opp.cap}} | Overall: ${{opp.overall || '—'}}</span></td>
           <td><b style="font-size:15px;">${{opp.net}}</b>${{opp.hits ? `<span class="hits"> (-${{opp.hits}})</span>` : ''}}</td>
-          <td class="${{deltaCls}}" style="font-size:14.5px;">${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</td>
+          <td class="${{deltaCls}}" style="font-size:14.5px;"><div>${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</div>${{goalBadgeHtml}}</td>
           <td>${{resHtml}}</td>
           <td>${{subParts.length ? subParts.join('') : '<span class="rem">—</span>'}}</td>
         </tr>`;
@@ -2486,6 +2526,8 @@ function renderAll() {{
 
     const pr = calcMatchProbs(vn, opp);
     totalEv += pr.ev;
+    expVnGoals += pr.pVnGoal;
+    expOppGoals += pr.pOppGoal;
     const deltaCls = pr.projMargin > 0.5 ? 'win' : (pr.projMargin < -0.5 ? 'lose' : 'draw');
     const pwPct = Math.round(pr.pw * 100);
     const threat = ambush.perMatchThreat[idx];
@@ -2547,7 +2589,7 @@ function renderAll() {{
           <div class="rem">Còn: ${{fmtRemCount(opp.remaining)}}</div>
           ${{chosenOppId ? `<div class="opp-note">Thay cho: ${{m.opp.mgr}} (${{m.opp.net}}đ)</div>` : ''}}
         </td>
-        <td class="${{deltaCls}}"><div>Hiện tại: ${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</div><div>Dự kiến: ${{pr.projMargin > 0 ? '+' : ''}}${{pr.projMargin.toFixed(1)}}</div></td>
+        <td class="${{deltaCls}}"><div>Hiện tại: ${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</div><div>Dự kiến: ${{pr.projMargin > 0 ? '+' : ''}}${{pr.projMargin.toFixed(1)}}</div>${{goalBadgeHtml}}</td>
         <td><b class="${{pwPct >= 60 ? 'win' : (pwPct <= 40 ? 'lose' : 'draw')}}">${{pwPct}}%</b> <span class="rem">(EV: ${{pr.ev.toFixed(2)}})</span><div class="bar-wrap"><div class="bar-fill" style="width:${{pwPct}}%"></div></div></td>
         <td><div class="diff-vn">VN: ${{pr.diffA.join(', ') || '—'}}</div><div class="diff-opp">ĐThủ: ${{pr.diffB.join(', ') || '—'}}</div></td>
         <td>${{threatHtml}}</td>
@@ -2555,21 +2597,48 @@ function renderAll() {{
       </tr>`;
   }});
 
-  lastRenderState = {{ liveW, liveD, liveL, totalEv, vnTotalPts, oppTotalPts, ambush }};
+  const liveVnScore = liveW > liveL ? (liveW - liveL) : 0;
+  const liveOppScore = liveL > liveW ? (liveL - liveW) : 0;
+  const liveVnFinal = liveVnScore + liveVnGoals;
+  const liveOppFinal = liveOppScore + liveOppGoals;
+  const expDiffWins = (2 * totalEv) - computedMatches.length;
+  const expVnFinal = (expDiffWins > 0 ? expDiffWins : 0) + expVnGoals;
+  const expOppFinal = (expDiffWins < 0 ? -expDiffWins : 0) + expOppGoals;
+
+  lastRenderState = {{
+    liveW, liveD, liveL, liveVnScore, liveOppScore, liveVnGoals, liveOppGoals,
+    liveVnFinal, liveOppFinal, expVnFinal, expOppFinal, totalEv, vnTotalPts, oppTotalPts, ambush
+  }};
 
   if (rvPinned && rvCurrentIdx !== null) {{
     document.getElementById('rvPopover').innerHTML = buildRivalsCardHtml(rvCurrentIdx);
   }}
 
   if (isFinalView) {{
-    const outcomeText = liveW > liveL ? '🇻🇳 VIETNAM THẮNG!' : (liveW < liveL ? '❌ VIETNAM THUA' : '🤝 HÒA NHAU');
-    const outcomeColor = liveW > liveL ? '#4ade80' : (liveW < liveL ? '#f87171' : '#facc15');
+    const outcomeText = liveVnFinal > liveOppFinal ? '🇻🇳 VIETNAM THẮNG!' : (liveVnFinal < liveOppFinal ? '❌ VIETNAM THUA' : '🤝 HÒA NHAU');
+    const outcomeColor = liveVnFinal > liveOppFinal ? '#4ade80' : (liveVnFinal < liveOppFinal ? '#f87171' : '#facc15');
     const ptsDiff = vnTotalPts - oppTotalPts;
     document.getElementById('summary').innerHTML = `
-      <div class="card"><div class="card-title">Tỷ số Chung cuộc GW${{DATA.gw}}</div><div class="score-big" style="color:${{outcomeColor}}">VN ${{liveW}} – ${{liveL}} ĐThủ</div><div class="score-sub"><b>${{outcomeText}}</b> (Hòa ${{liveD}})</div></div>
-      <div class="card"><div class="card-title">Tổng điểm 11 cặp</div><div class="score-big">${{vnTotalPts}} – ${{oppTotalPts}}</div><div class="score-sub">Chênh lệch: <b class="${{ptsDiff >= 0 ? 'win' : 'lose'}}">${{ptsDiff >= 0 ? '+' : ''}}${{ptsDiff}}</b></div></div>
-      <div class="card"><div class="card-title">Thay dự bị đã dùng</div><div class="score-big">VN ${{usedVnSubs.length}}/${{DATA.max_vn_subs}} • ĐT ${{usedOppSubs.length}}/${{DATA.max_opp_subs}}</div><div class="score-sub">Vòng ${{DATA.gw}} đã khép lại</div></div>
-      <div class="card"><div class="card-title">Vòng tiếp theo</div><div class="score-big" style="color:#a5b4fc; font-size:19px;">GW${{DATA.next_expected_gw}}</div><div class="score-sub">${{DATA.next_deadline_vn ? 'Deadline: ' + DATA.next_deadline_vn : 'Đang chờ lịch đối đầu mới'}}</div></div>
+      <div class="card">
+        <div class="card-title">FINAL SCORE Chung cuộc (GW${{DATA.gw}})</div>
+        <div class="score-big" style="color:${{outcomeColor}}">VN ${{liveVnFinal}} – ${{liveOppFinal}} ĐThủ</div>
+        <div class="score-sub"><b>${{outcomeText}}</b> • Score: ${{liveVnScore}}–${{liveOppScore}} • Goal (≥25đ): +${{liveVnGoals}}/+${{liveOppGoals}} • Cặp: ${{liveW}}W-${{liveD}}D-${{liveL}}L</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Tổng điểm 11 cặp</div>
+        <div class="score-big">${{vnTotalPts}} – ${{oppTotalPts}}</div>
+        <div class="score-sub">Chênh lệch: <b class="${{ptsDiff >= 0 ? 'win' : 'lose'}}">${{ptsDiff >= 0 ? '+' : ''}}${{ptsDiff}}</b></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Thay dự bị đã dùng</div>
+        <div class="score-big">VN ${{usedVnSubs.length}}/${{DATA.max_vn_subs}} • ĐT ${{usedOppSubs.length}}/${{DATA.max_opp_subs}}</div>
+        <div class="score-sub">Vòng ${{DATA.gw}} đã khép lại</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Vòng tiếp theo</div>
+        <div class="score-big" style="color:#a5b4fc; font-size:19px;">GW${{DATA.next_expected_gw}}</div>
+        <div class="score-sub">${{DATA.next_deadline_vn ? 'Deadline: ' + DATA.next_deadline_vn : 'Đang chờ lịch đối đầu mới'}}</div>
+      </div>
     `;
     document.getElementById('oppAlertBox').innerHTML = '';
   }} else {{
@@ -2577,10 +2646,26 @@ function renderAll() {{
       ? `ĐThủ còn ${{ambush.remOppQuota}} quyền thay (kéo tối đa -${{ambush.bestDrop.toFixed(2)}} EV)`
       : `Đối thủ đã hết quyền thay`;
     document.getElementById('summary').innerHTML = `
-      <div class="card"><div class="card-title">Tỷ số thực tế hiện tại</div><div class="score-big">VN ${{liveW}} – ${{liveL}} ĐThủ</div><div class="score-sub">Hòa: ${{liveD}} cặp</div></div>
-      <div class="card"><div class="card-title">Tỷ số Kỳ vọng (xPts)</div><div class="score-big" style="color:#4ade80">${{totalEv.toFixed(2)}} – ${{(11 - totalEv).toFixed(2)}}</div><div class="score-sub">Gốc chưa thay: ${{baseEvLive.toFixed(2)}} (${{totalEv - baseEvLive >= 0 ? '+' : ''}}${{(totalEv - baseEvLive).toFixed(2)}})</div></div>
-      <div class="card"><div class="card-title">Nếu ĐThủ phản công tối ưu</div><div class="score-big" style="color:${{ambush.remOppQuota > 0 ? '#f87171' : '#4ade80'}}">${{(totalEv - ambush.bestDrop).toFixed(2)}} – ${{(11 - totalEv + ambush.bestDrop).toFixed(2)}}</div><div class="score-sub">${{oppWorstCardSub}}</div></div>
-      <div class="card"><div class="card-title">Quyền thay người đã dùng</div><div class="score-big">VN ${{usedVnSubs.length}}/${{DATA.max_vn_subs}} • ĐT ${{usedOppSubs.length}}/${{DATA.max_opp_subs}}</div><div class="score-sub">${{isConfirmed ? 'Đã xác nhận thay người' : 'Chọn ở cột cuối → bấm Xác nhận'}}</div></div>
+      <div class="card">
+        <div class="card-title">FINAL SCORE hiện tại (BTC)</div>
+        <div class="score-big">VN ${{liveVnFinal}} – ${{liveOppFinal}} ĐThủ</div>
+        <div class="score-sub">Score: ${{liveVnScore}}–${{liveOppScore}} • Goal (≥25đ): +${{liveVnGoals}}/+${{liveOppGoals}} • Cặp: ${{liveW}}–${{liveL}} (Hòa ${{liveD}})</div>
+      </div>
+      <div class="card">
+        <div class="card-title">FINAL SCORE Kỳ vọng (xPts)</div>
+        <div class="score-big" style="color:#4ade80">${{expVnFinal.toFixed(1)}} – ${{expOppFinal.toFixed(1)}}</div>
+        <div class="score-sub">Cặp EV: ${{totalEv.toFixed(2)}}–${{(computedMatches.length - totalEv).toFixed(2)}} • xGoal: +${{expVnGoals.toFixed(1)}}/+${{expOppGoals.toFixed(1)}}</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Nếu ĐThủ phản công tối ưu</div>
+        <div class="score-big" style="color:${{ambush.remOppQuota > 0 ? '#f87171' : '#4ade80'}}">${{(totalEv - ambush.bestDrop).toFixed(2)}} – ${{(computedMatches.length - totalEv + ambush.bestDrop).toFixed(2)}}</div>
+        <div class="score-sub">${{oppWorstCardSub}}</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Quyền thay người đã dùng</div>
+        <div class="score-big">VN ${{usedVnSubs.length}}/${{DATA.max_vn_subs}} • ĐT ${{usedOppSubs.length}}/${{DATA.max_opp_subs}}</div>
+        <div class="score-sub">${{isConfirmed ? 'Đã xác nhận thay người' : 'Chọn ở cột cuối → bấm Xác nhận'}}</div>
+      </div>
     `;
 
     const alertDiv = document.getElementById('oppAlertBox');

@@ -1,0 +1,1023 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FPL Captain Tool — Tư vấn Xếp Đội Hình & Ghép Cặp Trước Deadline</title>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: Inter, Segoe UI, Arial, sans-serif; background: #0f172a; color: #e2e8f0; margin: 16px; }
+  h1 { margin: 0 0 6px 0; font-size: 21px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  h2 { margin: 16px 0 8px 0; font-size: 15.5px; color: #f8fafc; }
+  .pill { font-size: 11px; font-weight: 800; padding: 3px 10px; border-radius: 999px; background: #312e81; color: #c7d2fe; border: 1px solid #6366f1; }
+  .subtitle { font-size: 12.5px; color: #94a3b8; margin-bottom: 14px; line-height: 1.5; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+  @media (max-width: 980px) { .grid2 { grid-template-columns: 1fr; } }
+  .panel { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 14px 16px; }
+  .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .panel-title { font-weight: 700; font-size: 14.5px; color: #f8fafc; }
+  .hint { font-size: 11.5px; color: #94a3b8; line-height: 1.45; }
+  textarea {
+    width: 100%; min-height: 165px; background: #0f172a; color: #e2e8f0;
+    border: 1px solid #475569; border-radius: 8px; padding: 9px 10px;
+    font-family: Consolas, Monaco, monospace; font-size: 12px; resize: vertical;
+  }
+  input[type="text"], input[type="number"], select {
+    background: #0f172a; color: #f8fafc; border: 1px solid #475569;
+    padding: 5px 8px; border-radius: 6px; font-size: 12.5px;
+  }
+  .row-flex { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .btn { background: #2563eb; color: #fff; border: none; padding: 7px 12px; border-radius: 7px; cursor: pointer; font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; }
+  .btn:hover { background: #1d4ed8; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-green { background: #16a34a; }
+  .btn-green:hover { background: #15803d; }
+  .btn-teal { background: #0d9488; }
+  .btn-teal:hover { background: #0f766e; }
+  .btn-purple { background: #7c3aed; }
+  .btn-purple:hover { background: #6d28d9; }
+  .btn-gray { background: #475569; }
+  .btn-gray:hover { background: #334155; }
+  .btn-sm { padding: 4px 8px; font-size: 11.5px; }
+  .file-label {
+    display: inline-flex; align-items: center; gap: 6px; background: #334155;
+    color: #f8fafc; padding: 6px 10px; border-radius: 7px; font-size: 12px;
+    font-weight: 600; cursor: pointer; border: 1px solid #475569;
+  }
+  .file-label:hover { background: #475569; }
+  .file-label input { display: none; }
+  .bar-box {
+    background: #172554; border: 1px solid #3b82f6; border-radius: 12px;
+    padding: 12px 16px; margin-bottom: 14px; display: flex;
+    justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  }
+  .status-box {
+    background: #0f172a; border: 1px solid #334155; border-radius: 8px;
+    padding: 8px 12px; font-size: 12.5px; color: #93c5fd; margin-bottom: 14px; display: none;
+  }
+  .status-box.show { display: block; }
+  .summary { display: flex; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+  .card { background: #1e293b; padding: 12px 16px; border-radius: 10px; border: 1px solid #334155; min-width: 180px; flex: 1; }
+  .card-title { font-size: 12px; color: #94a3b8; margin-bottom: 4px; }
+  .score-big { font-size: 22px; font-weight: 700; color: #38bdf8; }
+  .score-sub { font-size: 12px; color: #cbd5e1; margin-top: 2px; }
+  .table-wrap { width: 100%; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; background: #1e293b; border-radius: 10px; overflow: hidden; margin-bottom: 16px; font-size: 12.5px; }
+  th, td { padding: 8px 9px; border-bottom: 1px solid #334155; text-align: left; vertical-align: top; }
+  th { background: #334155; color: #f8fafc; font-weight: 600; white-space: nowrap; }
+  tr:hover td { background: #26354d; }
+  .win { color: #4ade80; font-weight: 700; }
+  .lose { color: #f87171; font-weight: 700; }
+  .draw { color: #facc15; font-weight: 700; }
+  .badge { display: inline-block; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-left: 4px; }
+  .b-start { background: #059669; color: #fff; }
+  .b-sub { background: #0284c7; color: #fff; }
+  .b-out { background: #475569; color: #cbd5e1; }
+  .b-chip { background: #7c3aed; color: #fff; }
+  .bar-wrap { width: 86px; height: 7px; background: #7f1d1d; border-radius: 4px; overflow: hidden; margin-top: 4px; }
+  .bar-fill { height: 100%; background: #22c55e; }
+  .rem { font-size: 11.5px; color: #cbd5e1; }
+  .diff-vn { color: #86efac; font-size: 11px; }
+  .diff-opp { color: #fca5a5; font-size: 11px; }
+  .hidden { display: none !important; }
+  .row-locked td { background: #1e293b !important; box-shadow: inset 3px 0 0 #f59e0b; }
+</style>
+</head>
+<body>
+  <h1>
+    <span>🎯 Tư vấn Sắp xếp Đội hình &amp; Ghép cặp Trước Deadline</span>
+    <span class="pill">CAPTAIN TOOL</span>
+  </h1>
+  <div class="subtitle">
+    Ước tính sức mạnh vòng tới dựa trên đội hình mới nhất (GW trước) áp vào lịch đấu &amp; xPts Solio Analytics, tự động chọn 11 cầu thủ mạnh nhất + Captain, sau đó chạy thuật toán tối ưu toàn cục (Điền Kỵ đua ngựa) để gán 11/19 HLV VN đối đầu 11 vị trí cố định của đối thủ.
+  </div>
+
+  <!-- KHỐI NHẬP LIỆU 2 BÊN -->
+  <div class="grid2">
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">🇻🇳 1. Danh sách 19 HLV Vietnam Team (<span id="vnCountBadge">0</span> người)</div>
+        <div class="row-flex">
+          <label class="file-label">
+            📂 Nạp từ Excel
+            <input type="file" accept=".xlsx,.xls,.csv" onchange="importListFile(this, 'vn')">
+          </label>
+          <button class="btn btn-gray btn-sm" onclick="saveVnRoster()">💾 Lưu cố định trên máy</button>
+        </div>
+      </div>
+      <div class="hint" style="margin-bottom:6px;">
+        Mỗi dòng 1 người theo dạng: <code>Tên HLV, Tên Đội, TeamID</code> (hoặc copy thẳng cột Tên + ID từ Excel dán vào đây — chỉ cần lưu 1 lần).
+      </div>
+      <textarea id="vnInput" oninput="updateCounts()" placeholder="Ví dụ:&#10;Hà Sơn Tùng, Similac, 123456&#10;Lê Ngọc Minh Đức, VN Team, 654321"></textarea>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">⚔️ 2. Đội hình 11 HLV Đối thủ (<span id="oppCountBadge">0</span> người)</div>
+        <div class="row-flex">
+          <label class="file-label">
+            📂 Nhập Excel Đối thủ
+            <input type="file" accept=".xlsx,.xls,.csv" onchange="importListFile(this, 'opp')">
+          </label>
+          <button class="btn btn-gray btn-sm" onclick="document.getElementById('oppInput').value=''; updateCounts();">Xóa</button>
+        </div>
+      </div>
+      <div class="hint" style="margin-bottom:6px;">
+        Tải trực tiếp file Excel đối thủ gửi (tự dò cột TeamID &amp; Tên HLV theo đúng thứ tự #1→#11), hoặc dán danh sách <code>Tên HLV, Tên Đội, TeamID</code>.
+      </div>
+      <textarea id="oppInput" oninput="updateCounts()" placeholder="Dán hoặc tải file Excel 11 người đối thủ (hàng 1 -> 11 đúng thứ tự cặp đấu #1 -> #11)..."></textarea>
+    </div>
+  </div>
+
+  <!-- THANH ĐIỀU KHIỂN PHÂN TÍCH -->
+  <div class="bar-box">
+    <div class="row-flex">
+      <label class="rem"><b>Vòng đấu (GW):</b></label>
+      <input type="number" id="targetGwInput" style="width:74px;" placeholder="Tự động">
+      <label class="rem" style="margin-left:6px;"><b>Chiến lược ghép cặp:</b></label>
+      <select id="strategyMode" onchange="if(analyzed) runOptimize()">
+        <option value="max_ev">🏆 Tối ưu Tổng EV 11 cặp (Điền Kỵ đua ngựa)</option>
+        <option value="keep_2_subs">🛡️ Tối ưu EV nhưng giữ 2 dự bị mạnh nhất (đánh úp)</option>
+        <option value="top11_ev">💪 Chỉ chọn Top 11 xPts VN rồi ghép tối ưu</option>
+      </select>
+    </div>
+    <div class="row-flex">
+      <button class="btn btn-green" id="analyzeBtn" onclick="analyzeAndOptimize()">🚀 Phân tích xPts &amp; Đề xuất Ghép cặp</button>
+    </div>
+  </div>
+
+  <div id="statusBox" class="status-box"></div>
+
+  <!-- KẾT QUẢ PHÂN TÍCH -->
+  <div id="resultArea" class="hidden">
+    <div class="summary" id="summaryCards"></div>
+
+    <!-- BẢNG 11 CẶP ĐỀ XUẤT -->
+    <div class="panel-head" style="margin-top:8px;">
+      <h2 style="margin:0;">📋 Đề xuất 11 Cặp Đấu Chính Thức — GW<span id="resGwLabel"></span></h2>
+      <div class="row-flex">
+        <button class="btn btn-purple" onclick="runOptimize()">🔄 Chạy tối ưu lại (giữ cặp đã khóa)</button>
+        <button class="btn btn-teal" onclick="copyAnnouncement()">📋 Copy đội hình gửi Đối thủ</button>
+        <button class="btn btn-green" onclick="exportMatchupExcel()">📥 Xuất Excel chuẩn (matchups/)</button>
+      </div>
+    </div>
+    <div class="hint" style="margin-bottom:8px;">
+      Bạn có thể đổi tay HLV VN ở bất kỳ cặp nào (sẽ tự đánh dấu khóa 🔒) hoặc bấm mở khóa để thuật toán tự ghép lại.
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Đối thủ (Vị trí cố định)</th>
+            <th>Dự kiến ĐThủ</th>
+            <th>HLV VN Đề xuất (Có thể đổi tay)</th>
+            <th>Dự kiến VN</th>
+            <th>Chênh xPts</th>
+            <th>Xác suất VN Thắng</th>
+            <th>Khác biệt nổi bật (Dự phóng GW tới)</th>
+            <th>Khóa</th>
+          </tr>
+        </thead>
+        <tbody id="pairingBody"></tbody>
+      </table>
+    </div>
+
+    <!-- ĐỀ XUẤT 4 DỰ BỊ -->
+    <div class="panel" style="margin-bottom:16px; border-color:#0284c7;">
+      <div class="panel-head">
+        <div class="panel-title">🔄 Gợi ý 4 Dự bị VN (từ các HLV không đá chính, xếp theo xPts cao nhất)</div>
+        <span class="hint">4 người đứng đầu sẽ tự động được điền vào Hàng 15–18 khi xuất file Excel.</span>
+      </div>
+      <div id="subsSuggestLine" class="rem"></div>
+    </div>
+
+    <!-- BẢNG SỨC MẠNH 19 HLV VN (CHO PHÉP NHẬP CHIP / +xPts / BÁO NGHỈ) -->
+    <div class="panel-head">
+      <h2 style="margin:0;">🇻🇳 Bảng Đánh giá 19 HLV Vietnam Team (Nhập Chip / Điều chỉnh trước khi ghép lại)</h2>
+      <button class="btn btn-purple btn-sm" onclick="runOptimize()">⚡ Cập nhật &amp; Ghép cặp lại</button>
+    </div>
+    <div class="hint" style="margin-bottom:8px;">
+      Nếu biết thành viên nào vòng này dùng <b>Triple Captain (TC)</b>, <b>Bench Boost (BB)</b>, <b>Free Hit (+đ)</b> hoặc <b>bận/nghỉ vòng này</b>, hãy chỉnh ngay ở bảng dưới rồi bấm <i>Cập nhật &amp; Ghép cặp lại</i>.
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>HLV VN / Đội</th>
+            <th>OR / Điểm tổng</th>
+            <th>xPts Gốc (Best XI)</th>
+            <th>Chip dự kiến</th>
+            <th>Cộng/Trừ tay (+/-)</th>
+            <th>xPts Hiệu dụng</th>
+            <th>Captain dự kiến &amp; Trụ cột</th>
+            <th>Nghỉ vòng</th>
+            <th>Vai trò</th>
+          </tr>
+        </thead>
+        <tbody id="vnPoolBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+<script>
+const WORKER_URL = "https://fpl-live-proxy.minhduc-ttvt.workers.dev";
+const STORAGE_VN_ROSTER = "fpl_vn_19_roster_v1";
+const POS_MAP = { 1: "GKP", 2: "DEF", 3: "MID", 4: "FWD" };
+
+let analyzed = false;
+let targetGw = 0;
+let basePicksGw = 0;
+let xptsSourceLabel = "";
+let playersMap = {};
+let vnPool = [];
+let oppList = [];
+let assignments = [];
+let lockedSlots = {};
+let oppSubsImported = [];
+
+function initPage() {
+  try {
+    const saved = localStorage.getItem(STORAGE_VN_ROSTER);
+    if (saved) document.getElementById("vnInput").value = saved;
+  } catch (e) {}
+  updateCounts();
+}
+
+function saveVnRoster() {
+  const val = document.getElementById("vnInput").value.trim();
+  if (!val) { alert("Danh sách VN đang trống."); return; }
+  localStorage.setItem(STORAGE_VN_ROSTER, val);
+  alert(`Đã lưu danh sách ${parseRosterText(val).length} HLV Vietnam Team vào trình duyệt!`);
+}
+
+function parseRosterText(text) {
+  const rows = [];
+  const seen = new Set();
+  const lines = (text || "").split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split(/[\t,;|]+/).map(s => s.trim()).filter(Boolean);
+    let idIdx = -1;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (/^\d{4,9}$/.test(parts[i])) { idIdx = i; break; }
+    }
+    if (idIdx === -1) {
+      const m = line.match(/\b(\d{4,9})\b/);
+      if (!m) continue;
+      const tid = Number(m[1]);
+      if (seen.has(tid)) continue;
+      seen.add(tid);
+      const nameClean = line.replace(m[1], "").replace(/^[\d.\-#)\s]+/, "").replace(/[-–:,\s]+$/, "").trim();
+      rows.push({ mgr: nameClean || `ID ${tid}`, team: "", id: tid });
+      continue;
+    }
+    const tid = Number(parts[idIdx]);
+    if (seen.has(tid)) continue;
+    seen.add(tid);
+    const beforeId = parts.slice(0, idIdx).filter((v, idx) => !(idx === 0 && /^\d{1,2}$/.test(v)));
+    const mgr = beforeId[0] || `ID ${tid}`;
+    const team = beforeId[1] || "";
+    rows.push({ mgr, team, id: tid });
+  }
+  return rows;
+}
+
+function updateCounts() {
+  document.getElementById("vnCountBadge").textContent = parseRosterText(document.getElementById("vnInput").value).length;
+  document.getElementById("oppCountBadge").textContent = parseRosterText(document.getElementById("oppInput").value).length;
+}
+
+function importListFile(inputEl, side) {
+  const file = inputEl.files && inputEl.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const wb = XLSX.read(new Uint8Array(e.target.result), { type: "array" });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const grid = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
+
+      const colIdCounts = {};
+      grid.forEach(row => {
+        row.forEach((cell, cIdx) => {
+          const s = String(cell ?? "").trim();
+          if (/^\d{4,9}$/.test(s)) colIdCounts[cIdx] = (colIdCounts[cIdx] || 0) + 1;
+        });
+      });
+
+      const idCols = Object.entries(colIdCounts)
+        .filter(([, cnt]) => cnt >= 5)
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([c]) => Number(c));
+
+      if (!idCols.length) {
+        alert("Không tìm thấy cột chứa TeamID (số 4–9 chữ số) trong file Excel này.");
+        return;
+      }
+
+      const chosenCol = (idCols.length >= 2 && side === "opp") ? idCols[idCols.length - 1] : idCols[0];
+
+      const extracted = [];
+      const extraOppSubs = [];
+      let hitGapAfter11 = false;
+
+      for (let r = 0; r < grid.length; r++) {
+        const row = grid[r];
+        const rawId = String(row[chosenCol] ?? "").trim();
+        if (!/^\d{4,9}$/.test(rawId)) {
+          if (extracted.length >= 11) hitGapAfter11 = true;
+          continue;
+        }
+        const tid = Number(rawId);
+        const c1 = chosenCol >= 2 ? String(row[chosenCol - 2] ?? "").trim() : "";
+        const c2 = chosenCol >= 1 ? String(row[chosenCol - 1] ?? "").trim() : "";
+        let mgr = c1, team = c2;
+        if (!mgr || /^\d{1,2}$/.test(mgr)) { mgr = c2 || `ID ${tid}`; team = ""; }
+        const rec = { mgr, team, id: tid };
+
+        if (side === "opp" && (hitGapAfter11 || extracted.length >= 11)) {
+          extraOppSubs.push(rec);
+        } else {
+          extracted.push(rec);
+        }
+      }
+
+      if (side === "opp") oppSubsImported = extraOppSubs;
+      const textOut = extracted.map(x => x.team ? `${x.mgr}, ${x.team}, ${x.id}` : `${x.mgr}, ${x.id}`).join("\n");
+      document.getElementById(side === "vn" ? "vnInput" : "oppInput").value = textOut;
+      updateCounts();
+      if (side === "vn") localStorage.setItem(STORAGE_VN_ROSTER, textOut);
+      setStatus(`Đã đọc ${extracted.length} HLV ${side === "vn" ? "Vietnam Team" : "Đối thủ"} từ file "${file.name}"${extraOppSubs.length ? ` (kèm ${extraOppSubs.length} dự bị đối thủ)` : ""}.`);
+    } catch (err) {
+      alert("Lỗi đọc file Excel: " + err.message);
+    } finally {
+      inputEl.value = "";
+    }
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function setStatus(msg) {
+  const el = document.getElementById("statusBox");
+  el.textContent = msg;
+  el.classList.add("show");
+}
+
+function normTxt(s) {
+  if (!s) return "";
+  return String(s).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function extractSolio(rawJson, gw, bsData) {
+  if (!rawJson || typeof rawJson !== "object") return { xpts: {}, teamProj: {} };
+  const sgw = rawJson.gameweek || rawJson.gw;
+  if (sgw && Number(sgw) !== Number(gw)) return { xpts: {}, teamProj: {} };
+
+  const teamShortById = {}, teamIdByKey = {};
+  (bsData.teams || []).forEach(t => {
+    teamShortById[t.id] = (t.short_name || "").toUpperCase();
+    teamIdByKey[normTxt(t.short_name)] = t.id;
+    teamIdByKey[normTxt(t.name)] = t.id;
+  });
+
+  const byNameTeam = {}, byFullTeam = {}, bySecondTeam = {}, byNamePos = {}, byNameOnly = {};
+  (bsData.elements || []).forEach(p => {
+    const pid = p.id, ts = teamShortById[p.team] || "", pos = POS_MAP[p.element_type] || "";
+    const wn = normTxt(p.web_name), sn = normTxt(p.second_name), fn = normTxt(`${p.first_name || ""} ${p.second_name || ""}`);
+    if (wn) {
+      byNameTeam[`${wn}|${ts}`] = pid;
+      byNamePos[`${wn}|${pos}`] = pid;
+      if (!byNameOnly[wn]) byNameOnly[wn] = [];
+      byNameOnly[wn].push(pid);
+    }
+    if (sn) bySecondTeam[`${sn}|${ts}`] = pid;
+    if (fn) byFullTeam[`${fn}|${ts}`] = pid;
+  });
+
+  const xpts = {};
+  ["topProjected", "topCaptains", "topDifferentials", "topGoals", "topAssists", "topBonus", "topDefCon", "topTransfersIn", "topTransfersOut"].forEach(k => {
+    const arr = rawJson[k];
+    if (!Array.isArray(arr)) return;
+    arr.forEach(rec => {
+      if (!rec || typeof rec.prPoints !== "number") return;
+      const nm = normTxt(rec.name), ts = String(rec.team || "").trim().toUpperCase(), pos = String(rec.position || "").trim().toUpperCase();
+      const pid = byNameTeam[`${nm}|${ts}`] || byFullTeam[`${nm}|${ts}`] || bySecondTeam[`${nm}|${ts}`] || byNamePos[`${nm}|${pos}`] || (byNameOnly[nm]?.length === 1 ? byNameOnly[nm][0] : null);
+      if (pid && rec.prPoints >= 0 && rec.prPoints <= 30) xpts[pid] = Math.round(rec.prPoints * 100) / 100;
+    });
+  });
+
+  const teamProj = {};
+  ["bestCleanSheets", "bestAttackingFixtures"].forEach(k => {
+    const arr = rawJson[k];
+    if (!Array.isArray(arr)) return;
+    arr.forEach(rec => {
+      const tid = teamIdByKey[normTxt(rec?.team)];
+      if (!tid) return;
+      if (!teamProj[tid]) teamProj[tid] = {};
+      if (typeof rec.csProb === "number") teamProj[tid].csProb = rec.csProb;
+      if (typeof rec.prGoalsFor === "number") teamProj[tid].prGf = rec.prGoalsFor;
+      if (typeof rec.prGoalsAgainst === "number") teamProj[tid].prGa = rec.prGoalsAgainst;
+    });
+  });
+
+  return { xpts, teamProj };
+}
+
+function buildPlayersXpts(bsData, fixtures, solioObj) {
+  const teams = {};
+  (bsData.teams || []).forEach(t => { teams[t.id] = t; });
+  const teamFx = {};
+  (fixtures || []).forEach(fx => {
+    if (!teamFx[fx.team_h]) teamFx[fx.team_h] = [];
+    if (!teamFx[fx.team_a]) teamFx[fx.team_a] = [];
+    teamFx[fx.team_h].push({ opp: fx.team_a, home: true });
+    teamFx[fx.team_a].push({ opp: fx.team_h, home: false });
+  });
+
+  const goalPts = { 1: 6, 2: 6, 3: 5, 4: 4 };
+  const csPts = { 1: 4, 2: 4, 3: 1, 4: 0 };
+  const out = {};
+
+  (bsData.elements || []).forEach(p => {
+    const pid = p.id, pos = p.element_type, tid = p.team;
+    const fxs = teamFx[tid] || [];
+    const chance = p.chance_of_playing_next_round ?? p.chance_of_playing_this_round;
+    const pPlay = ["i", "s", "u", "n"].includes(p.status) ? 0 : (chance != null ? chance / 100 : 1);
+
+    let xp = 0;
+    if (fxs.length > 0) {
+      if (solioObj.xpts[pid] != null) {
+        xp = solioObj.xpts[pid];
+      } else {
+        const starts = p.starts || 0, mins = p.minutes || 0;
+        const avgMin = starts > 0 ? Math.min(90, mins / starts) : (mins > 0 ? Math.min(60, mins) : 0);
+        const minFactor = avgMin / 90;
+        const xg90 = parseFloat(p.expected_goals_per_90 || 0);
+        const xa90 = parseFloat(p.expected_assists_per_90 || 0);
+        const xgc90 = parseFloat(p.expected_goals_conceded_per_90 || 1.4);
+        const stProj = solioObj.teamProj[tid] || {};
+
+        let totalXp = 0;
+        fxs.forEach(fx => {
+          const ts = teams[tid], to = teams[fx.opp];
+          if (!ts || !to) return;
+          const attR = fx.home ? (ts.strength_attack_home / Math.max(to.strength_defence_away, 1)) : (ts.strength_attack_away / Math.max(to.strength_defence_home, 1));
+          const defR = fx.home ? (to.strength_attack_away / Math.max(ts.strength_defence_home, 1)) : (to.strength_attack_home / Math.max(ts.strength_defence_away, 1));
+          const gfBoost = (stProj.prGf != null && fxs.length === 1) ? (stProj.prGf / 1.45) : Math.pow(attR, 0.8);
+          const expG = xg90 * minFactor * gfBoost;
+          const expA = xa90 * minFactor * gfBoost;
+          const expGc = (stProj.prGa != null && fxs.length === 1) ? stProj.prGa : Math.max(0.3, xgc90 * Math.pow(defR, 0.8));
+          const pCs = (stProj.csProb != null && fxs.length === 1) ? (avgMin >= 55 ? stProj.csProb : 0) : (avgMin >= 55 ? Math.exp(-expGc) : 0);
+          const appPts = avgMin >= 58 ? 2 : (avgMin > 0 ? 1 : 0);
+          const bonEst = expG * 1.1 + expA * 0.6 + pCs * (pos <= 2 ? 0.4 : 0);
+          let matchXp = appPts + expG * goalPts[pos] + expA * 3 + pCs * csPts[pos] + bonEst;
+          if (pos <= 2) matchXp -= Math.max(0, (expGc - 1.5) * 0.45);
+          totalXp += Math.max(0, matchXp) * pPlay;
+        });
+
+        const epNext = parseFloat(p.ep_next || 0);
+        xp = epNext > 0 ? (0.55 * totalXp + 0.45 * epNext * (pPlay === 0 ? 0 : 1)) : totalXp;
+      }
+    }
+
+    out[pid] = {
+      id: pid, name: p.web_name, pos, team: tid,
+      club: teams[tid]?.short_name || "???",
+      xpts: Math.round(Math.max(0, xp) * 100) / 100,
+      pPlay,
+    };
+  });
+  return out;
+}
+
+function selectBestLineup(squadIds, chip = "", adjPts = 0) {
+  const squad = (squadIds || []).map(pid => playersMap[pid]).filter(Boolean);
+  if (!squad.length) return { active: [], cap: null, projPts: 0 };
+
+  let active = [];
+  if (chip === "bboost") {
+    active = [...squad];
+  } else {
+    const gkps = squad.filter(p => p.pos === 1).sort((a, b) => b.xpts - a.xpts);
+    const defs = squad.filter(p => p.pos === 2).sort((a, b) => b.xpts - a.xpts);
+    const mids = squad.filter(p => p.pos === 3).sort((a, b) => b.xpts - a.xpts);
+    const fwds = squad.filter(p => p.pos === 4).sort((a, b) => b.xpts - a.xpts);
+
+    const picked = new Set();
+    const take = (arr, n) => {
+      for (let i = 0; i < Math.min(n, arr.length); i++) {
+        active.push(arr[i]);
+        picked.add(arr[i].id);
+      }
+    };
+    take(gkps, 1); take(defs, 3); take(mids, 2); take(fwds, 1);
+
+    const counts = { 2: active.filter(p => p.pos === 2).length, 3: active.filter(p => p.pos === 3).length, 4: active.filter(p => p.pos === 4).length };
+    const maxPos = { 2: 5, 3: 5, 4: 3 };
+    const rest = squad.filter(p => p.pos !== 1 && !picked.has(p.id)).sort((a, b) => b.xpts - a.xpts);
+    for (const p of rest) {
+      if (active.length >= 11) break;
+      if (counts[p.pos] < maxPos[p.pos]) { active.push(p); counts[p.pos]++; }
+    }
+  }
+
+  active.sort((a, b) => b.xpts - a.xpts);
+  const cap = active[0] || null;
+  const capMult = chip === "3xc" ? 3 : 2;
+  const lineupWithMult = active.map(p => ({ ...p, mult: (cap && p.id === cap.id) ? capMult : 1 }));
+  const baseSum = lineupWithMult.reduce((s, p) => s + p.xpts * p.mult, 0);
+  const projPts = Math.round((baseSum + Number(adjPts || 0)) * 100) / 100;
+
+  return { active: lineupWithMult, cap, projPts };
+}
+
+function erf(x) {
+  const sign = x >= 0 ? 1 : -1;
+  x = Math.abs(x);
+  const a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741, a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
+  const t = 1 / (1 + p * x);
+  const y = 1 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.exp(-x * x);
+  return sign * y;
+}
+
+function calcPairEV(vnTeam, oppTeam) {
+  const mapA = {}, mapB = {};
+  (vnTeam.xi || []).forEach(p => { mapA[p.id] = (mapA[p.id] || 0) + p.mult; });
+  (oppTeam.xi || []).forEach(p => { mapB[p.id] = (mapB[p.id] || 0) + p.mult; });
+
+  const allIds = new Set([...Object.keys(mapA), ...Object.keys(mapB)]);
+  let expDiff = Number(vnTeam.adjPts || 0);
+  let varSum = 0;
+  const diffA = [], diffB = [];
+
+  allIds.forEach(idStr => {
+    const pid = Number(idStr);
+    const netMult = (mapA[pid] || 0) - (mapB[pid] || 0);
+    if (netMult === 0) return;
+    const p = playersMap[pid];
+    const xp = p ? p.xpts : 2.5;
+    const name = p ? p.name : `#${pid}`;
+    expDiff += netMult * xp;
+    const sdP = Math.max(1.8, 1.7 * Math.sqrt(Math.max(xp, 0.3)));
+    varSum += Math.pow(netMult * sdP, 2);
+    if (netMult > 0) diffA.push({ name, val: netMult * xp, mult: netMult });
+    if (netMult < 0) diffB.push({ name, val: -netMult * xp, mult: -netMult });
+  });
+
+  // Cộng độ bất định do chuyển nhượng/đổi Captain trước deadline
+  varSum += 22.0;
+
+  const sd = Math.sqrt(varSum);
+  const cdf = x => 0.5 * (1 + erf((x - expDiff) / (sd * Math.SQRT2)));
+  const pw = 1 - cdf(0.5);
+  const pd = cdf(0.5) - cdf(-0.5);
+  const ev = pw + 0.5 * pd;
+
+  diffA.sort((a, b) => b.val - a.val);
+  diffB.sort((a, b) => b.val - a.val);
+  return {
+    margin: Math.round(expDiff * 10) / 10,
+    pw, pd, ev,
+    topDiffA: diffA.slice(0, 3).map(d => `${d.name}${d.mult > 1 ? `(x${d.mult})` : ""}`),
+    topDiffB: diffB.slice(0, 3).map(d => `${d.name}${d.mult > 1 ? `(x${d.mult})` : ""}`),
+  };
+}
+
+function hungarianMax(evMatrix) {
+  const R = evMatrix.length, C = evMatrix[0].length;
+  let maxVal = -Infinity;
+  for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) if (evMatrix[i][j] > maxVal) maxVal = evMatrix[i][j];
+
+  const cost = Array.from({ length: R }, (_, i) => Array.from({ length: C }, (_, j) => maxVal - evMatrix[i][j]));
+  const u = new Array(R + 1).fill(0), v = new Array(C + 1).fill(0);
+  const p = new Array(C + 1).fill(0), way = new Array(C + 1).fill(0);
+
+  for (let i = 1; i <= R; i++) {
+    p[0] = i;
+    let j0 = 0;
+    const minv = new Array(C + 1).fill(Infinity);
+    const used = new Array(C + 1).fill(false);
+    do {
+      used[j0] = true;
+      const i0 = p[j0];
+      let delta = Infinity, j1 = 0;
+      for (let j = 1; j <= C; j++) {
+        if (!used[j]) {
+          const cur = cost[i0 - 1][j - 1] - u[i0] - v[j];
+          if (cur < minv[j]) { minv[j] = cur; way[j] = j0; }
+          if (minv[j] < delta) { delta = minv[j]; j1 = j; }
+        }
+      }
+      for (let j = 0; j <= C; j++) {
+        if (used[j]) { u[p[j]] += delta; v[j] -= delta; }
+        else minv[j] -= delta;
+      }
+      j0 = j1;
+    } while (p[j0] !== 0);
+    do {
+      const j1 = way[j0];
+      p[j0] = p[j1];
+      j0 = j1;
+    } while (j0 !== 0);
+  }
+
+  const ans = new Array(R).fill(-1);
+  for (let j = 1; j <= C; j++) if (p[j] > 0) ans[p[j] - 1] = j - 1;
+  return ans;
+}
+
+async function fetchWithPool(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let idx = 0;
+  async function worker() {
+    while (idx < items.length) {
+      const cur = idx++;
+      results[cur] = await fn(items[cur], cur);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  return results;
+}
+
+async function analyzeAndOptimize() {
+  const vnRaw = parseRosterText(document.getElementById("vnInput").value);
+  const oppRaw = parseRosterText(document.getElementById("oppInput").value);
+
+  if (oppRaw.length < 1) { alert("Vui lòng nhập hoặc tải file Excel danh sách Đối thủ."); return; }
+  if (vnRaw.length < oppRaw.length) {
+    alert(`Số HLV VN (${vnRaw.length}) phải lớn hơn hoặc bằng số cặp đấu đối thủ (${oppRaw.length}).`);
+    return;
+  }
+
+  const btn = document.getElementById("analyzeBtn");
+  btn.disabled = true;
+  btn.textContent = "⏳ Đang kéo dữ liệu FPL & Solio...";
+  lockedSlots = {};
+
+  try {
+    setStatus("1/4: Đang tải dữ liệu Premier League & Solio Analytics...");
+    const [bsRes, solioRes] = await Promise.all([
+      fetch(`${WORKER_URL}/bootstrap-static`),
+      fetch(`${WORKER_URL}/solio`).catch(() => null),
+    ]);
+    if (!bsRes.ok) throw new Error(`Không gọi được Worker /bootstrap-static (HTTP ${bsRes.status}). Hãy kiểm tra đã cập nhật Worker ở Bước 1 chưa.`);
+    const bs = await bsRes.json();
+
+    const currEv = (bs.events || []).find(e => e.is_current);
+    const nextEv = (bs.events || []).find(e => e.is_next);
+    const manualGw = Number(document.getElementById("targetGwInput").value);
+    targetGw = manualGw > 0 ? manualGw : (nextEv ? nextEv.id : (currEv ? currEv.id : 1));
+    document.getElementById("targetGwInput").value = targetGw;
+
+    basePicksGw = (currEv && currEv.id < targetGw) ? currEv.id : Math.max(1, targetGw - 1);
+
+    setStatus(`2/4: Đang tải lịch thi đấu GW${targetGw} & tính xPts cầu thủ...`);
+    const fxRes = await fetch(`${WORKER_URL}/fixtures?event=${targetGw}`);
+    if (!fxRes.ok) throw new Error(`Lỗi tải fixtures GW${targetGw}`);
+    const fixtures = await fxRes.json();
+
+    let solioObj = { xpts: {}, teamProj: {} };
+    if (solioRes && solioRes.ok) {
+      try {
+        const sJson = await solioRes.json();
+        solioObj = extractSolio(sJson, targetGw, bs);
+      } catch (e) {}
+    }
+    const solioCnt = Object.keys(solioObj.xpts).length;
+    xptsSourceLabel = solioCnt >= 5 ? `Solio Analytics (${solioCnt} top + FPL Model)` : "FPL Model (xG/xA + ep_next)";
+    playersMap = buildPlayersXpts(bs, fixtures, solioObj);
+
+    const allFetch = [
+      ...vnRaw.map(x => ({ ...x, side: "vn" })),
+      ...oppRaw.map((x, i) => ({ ...x, no: i + 1, side: "opp" })),
+    ];
+    let done = 0;
+    setStatus(`3/4: Đang tải đội hình GW${basePicksGw} của ${allFetch.length} HLV qua Cloudflare Worker...`);
+
+    const fetched = await fetchWithPool(allFetch, 6, async item => {
+      let picks = [], overall = 0, rank = 0, apiTeamName = "";
+      try {
+        const [pRes, eRes] = await Promise.all([
+          fetch(`${WORKER_URL}/picks?entry=${item.id}&event=${basePicksGw}`),
+          fetch(`${WORKER_URL}/entry?entry=${item.id}`),
+        ]);
+        if (pRes.ok) {
+          const pj = await pRes.json();
+          if (Array.isArray(pj.picks)) picks = pj.picks.map(p => p.element);
+          if (pj.entry_history) {
+            overall = pj.entry_history.total_points || 0;
+            rank = pj.entry_history.overall_rank || 0;
+          }
+        }
+        if (eRes.ok) {
+          const ej = await eRes.json();
+          apiTeamName = ej.name || "";
+          if (!overall) overall = ej.summary_overall_points || 0;
+          if (!rank) rank = ej.summary_overall_rank || 0;
+        }
+      } catch (e) {}
+      done++;
+      setStatus(`3/4: Đã tải ${done}/${allFetch.length} HLV (GW${basePicksGw} → dự phóng GW${targetGw})...`);
+      return { ...item, team: item.team || apiTeamName, overall, rank, rawSquad: picks };
+    });
+
+    vnPool = fetched.filter(x => x.side === "vn").map(x => {
+      const best = selectBestLineup(x.rawSquad, "", 0);
+      return { ...x, chip: "", adjPts: 0, excluded: false, xi: best.active, cap: best.cap, projPts: best.projPts };
+    });
+
+    oppList = fetched.filter(x => x.side === "opp").map(x => {
+      const best = selectBestLineup(x.rawSquad, "", 0);
+      return { ...x, adjPts: 0, xi: best.active, cap: best.cap, projPts: best.projPts };
+    });
+
+    analyzed = true;
+    document.getElementById("resGwLabel").textContent = targetGw;
+    document.getElementById("resultArea").classList.remove("hidden");
+    setStatus(`4/4: Hoàn tất! Đã tối ưu ghép ${oppList.length} cặp đấu từ ${vnPool.length} HLV VN (Nguồn: ${xptsSourceLabel}).`);
+    runOptimize();
+  } catch (err) {
+    setStatus(`❌ Lỗi: ${err.message}`);
+    alert(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🚀 Phân tích xPts & Đề xuất Ghép cặp";
+  }
+}
+
+function recalcVnMember(vIdx) {
+  const v = vnPool[vIdx];
+  const best = selectBestLineup(v.rawSquad, v.chip, v.adjPts);
+  v.xi = best.active; v.cap = best.cap; v.projPts = best.projPts;
+}
+
+function runOptimize() {
+  if (!analyzed) return;
+  vnPool.forEach((_, i) => recalcVnMember(i));
+
+  const mode = document.getElementById("strategyMode").value;
+  const lockedVnSet = new Set(Object.values(lockedSlots));
+
+  let freeVnIdxs = vnPool
+    .map((v, i) => ({ v, i }))
+    .filter(x => !x.v.excluded && !lockedVnSet.has(x.i))
+    .sort((a, b) => b.v.projPts - a.v.projPts);
+
+  const freeOppIdxs = oppList.map((_, i) => i).filter(i => lockedSlots[i] == null);
+
+  if (freeVnIdxs.length < freeOppIdxs.length) {
+    alert(`Không đủ HLV VN khả dụng (${freeVnIdxs.length}) cho ${freeOppIdxs.length} cặp chưa khóa.`);
+    return;
+  }
+
+  if (mode === "keep_2_subs" && freeVnIdxs.length >= freeOppIdxs.length + 2) {
+    freeVnIdxs = freeVnIdxs.slice(2);
+  } else if (mode === "top11_ev" && freeVnIdxs.length > freeOppIdxs.length) {
+    freeVnIdxs = freeVnIdxs.slice(0, freeOppIdxs.length);
+  }
+
+  const candVnIdxs = freeVnIdxs.map(x => x.i);
+  assignments = new Array(oppList.length).fill(-1);
+  Object.entries(lockedSlots).forEach(([oIdx, vIdx]) => { assignments[Number(oIdx)] = vIdx; });
+
+  if (freeOppIdxs.length > 0) {
+    const evMatrix = freeOppIdxs.map(oIdx =>
+      candVnIdxs.map(vIdx => calcPairEV(vnPool[vIdx], oppList[oIdx]).ev)
+    );
+    const chosenCols = hungarianMax(evMatrix);
+    freeOppIdxs.forEach((oIdx, r) => { assignments[oIdx] = candVnIdxs[chosenCols[r]]; });
+  }
+
+  renderResults();
+}
+
+function onManualAssign(oIdx, newVnIdxStr) {
+  const newVnIdx = Number(newVnIdxStr);
+  const oldSlot = assignments.indexOf(newVnIdx);
+  const prevVnAtTarget = assignments[oIdx];
+  if (oldSlot >= 0 && oldSlot !== oIdx) {
+    assignments[oldSlot] = prevVnAtTarget;
+    if (lockedSlots[oldSlot] != null) lockedSlots[oldSlot] = prevVnAtTarget;
+  }
+  assignments[oIdx] = newVnIdx;
+  lockedSlots[oIdx] = newVnIdx;
+  renderResults();
+}
+
+function toggleLockSlot(oIdx) {
+  if (lockedSlots[oIdx] != null) delete lockedSlots[oIdx];
+  else lockedSlots[oIdx] = assignments[oIdx];
+  renderResults();
+}
+
+function onVnPoolChange(vIdx, field, value) {
+  if (field === "chip") vnPool[vIdx].chip = value;
+  else if (field === "adjPts") vnPool[vIdx].adjPts = parseFloat(value) || 0;
+  else if (field === "excluded") {
+    vnPool[vIdx].excluded = Boolean(value);
+    if (vnPool[vIdx].excluded) {
+      Object.entries(lockedSlots).forEach(([oIdx, lockedV]) => {
+        if (lockedV === vIdx) delete lockedSlots[oIdx];
+      });
+    }
+  }
+  recalcVnMember(vIdx);
+  renderResults();
+}
+
+function getSuggestedSubs() {
+  const starterSet = new Set(assignments);
+  return vnPool
+    .map((v, i) => ({ v, i }))
+    .filter(x => !x.v.excluded && !starterSet.has(x.i))
+    .sort((a, b) => b.v.projPts - a.v.projPts);
+}
+
+function renderResults() {
+  let totalEv = 0, vnSumPts = 0, oppSumPts = 0, favCount = 0;
+
+  const tbody = document.getElementById("pairingBody");
+  tbody.innerHTML = oppList.map((opp, oIdx) => {
+    const vIdx = assignments[oIdx];
+    const vn = vnPool[vIdx];
+    const pr = calcPairEV(vn, opp);
+    totalEv += pr.ev; vnSumPts += vn.projPts; oppSumPts += opp.projPts;
+    if (pr.pw >= 0.5) favCount++;
+
+    const pwPct = Math.round(pr.pw * 100);
+    const isLocked = lockedSlots[oIdx] != null;
+    const clsMargin = pr.margin > 0.5 ? "win" : (pr.margin < -0.5 ? "lose" : "draw");
+
+    const vnOpts = vnPool
+      .map((cand, cIdx) => ({ cand, cIdx }))
+      .filter(x => !x.cand.excluded || x.cIdx === vIdx)
+      .sort((a, b) => b.cand.projPts - a.cand.projPts)
+      .map(({ cand, cIdx }) => {
+        const tag = assignments.includes(cIdx) && cIdx !== vIdx ? ` [Cặp #${assignments.indexOf(cIdx) + 1}]` : "";
+        return `<option value="${cIdx}" ${cIdx === vIdx ? "selected" : ""}>${cand.mgr} (${cand.projPts.toFixed(1)}đ)${tag}</option>`;
+      }).join("");
+
+    return `
+      <tr class="${isLocked ? "row-locked" : ""}">
+        <td><b>#${opp.no}</b></td>
+        <td>
+          <b>${opp.mgr}</b> <span class="rem">(${opp.team || opp.id})</span><br>
+          <span class="rem">C dự kiến: <b>${opp.cap ? opp.cap.name : "—"}</b> | OR: ${opp.rank ? opp.rank.toLocaleString() : "—"}</span>
+        </td>
+        <td><b style="font-size:14px;">${opp.projPts.toFixed(1)}</b></td>
+        <td>
+          <select onchange="onManualAssign(${oIdx}, this.value)" style="max-width:220px;">${vnOpts}</select>
+          ${vn.chip ? `<span class="badge b-chip">${vn.chip.toUpperCase()}</span>` : ""}
+          <div class="rem" style="margin-top:3px;">C dự kiến: <b>${vn.cap ? vn.cap.name : "—"}</b> | ${vn.team || vn.id}</div>
+        </td>
+        <td><b style="font-size:14px; color:#38bdf8;">${vn.projPts.toFixed(1)}</b></td>
+        <td class="${clsMargin}">${pr.margin > 0 ? "+" : ""}${pr.margin.toFixed(1)}</td>
+        <td>
+          <b class="${pwPct >= 55 ? "win" : (pwPct <= 45 ? "lose" : "draw")}">${pwPct}%</b>
+          <span class="rem">(EV ${pr.ev.toFixed(2)})</span>
+          <div class="bar-wrap"><div class="bar-fill" style="width:${pwPct}%"></div></div>
+        </td>
+        <td>
+          <div class="diff-vn">VN: ${pr.topDiffA.join(", ") || "—"}</div>
+          <div class="diff-opp">ĐT: ${pr.topDiffB.join(", ") || "—"}</div>
+        </td>
+        <td>
+          <button class="btn btn-sm ${isLocked ? "btn-purple" : "btn-gray"}" onclick="toggleLockSlot(${oIdx})">
+            ${isLocked ? "🔒 Khóa" : "🔓 Mở"}
+          </button>
+        </td>
+      </tr>`;
+  }).join("");
+
+  const subs = getSuggestedSubs();
+  const top4Subs = subs.slice(0, 4);
+  const subAvg = top4Subs.length ? (top4Subs.reduce((s, x) => s + x.v.projPts, 0) / top4Subs.length) : 0;
+
+  document.getElementById("summaryCards").innerHTML = `
+    <div class="card">
+      <div class="card-title">Tổng Tỷ số Kỳ vọng (GW${targetGw})</div>
+      <div class="score-big" style="color:#4ade80;">VN ${totalEv.toFixed(2)} – ${(oppList.length - totalEv).toFixed(2)} ĐThủ</div>
+      <div class="score-sub">Kèo trên (≥50%): <b>${favCount}/${oppList.length}</b> cặp</div>
+    </div>
+    <div class="card">
+      <div class="card-title">Tổng xPts 11 Cặp Đấu</div>
+      <div class="score-big">${vnSumPts.toFixed(1)} – ${oppSumPts.toFixed(1)}</div>
+      <div class="score-sub">Chênh lệch: <b class="${vnSumPts >= oppSumPts ? "win" : "lose"}">${vnSumPts >= oppSumPts ? "+" : ""}${(vnSumPts - oppSumPts).toFixed(1)} xPts</b></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Sức mạnh 4 Dự bị VN đề xuất</div>
+      <div class="score-big" style="color:#a5b4fc;">TB ${subAvg.toFixed(1)} xPts</div>
+      <div class="score-sub">${top4Subs.map(x => x.v.mgr).join(", ") || "—"}</div>
+    </div>
+    <div class="card">
+      <div class="card-title">Cơ sở dữ liệu dự phóng</div>
+      <div class="score-big" style="font-size:16px; color:#e2e8f0;">Đội hình GW${basePicksGw} → GW${targetGw}</div>
+      <div class="score-sub">${xptsSourceLabel}</div>
+    </div>
+  `;
+
+  document.getElementById("subsSuggestLine").innerHTML = subs.length
+    ? subs.map((x, idx) =>
+        `<span style="display:inline-block; margin:3px 8px 3px 0; padding:4px 9px; border-radius:6px; background:${idx < 4 ? "#0c4a6e" : "#1e293b"}; border:1px solid ${idx < 4 ? "#0284c7" : "#334155"};">
+          <b>${idx < 4 ? `Sub #${idx + 1}: ` : ""}${x.v.mgr}</b> (${x.v.projPts.toFixed(1)} xPts • C: ${x.v.cap ? x.v.cap.name : "—"})
+        </span>`
+      ).join("")
+    : "Không còn dự bị dư.";
+
+  const starterSet = new Set(assignments);
+  const top4SubSet = new Set(top4Subs.map(x => x.i));
+  const sortedPool = vnPool.map((v, i) => ({ v, i })).sort((a, b) => b.v.projPts - a.v.projPts);
+
+  document.getElementById("vnPoolBody").innerHTML = sortedPool.map(({ v, i }, rankIdx) => {
+    const baseOnly = selectBestLineup(v.rawSquad, "", 0).projPts;
+    let roleHtml = '<span class="badge b-out">Dự phòng</span>';
+    if (v.excluded) roleHtml = '<span class="badge b-out">Nghỉ vòng</span>';
+    else if (starterSet.has(i)) roleHtml = `<span class="badge b-start">Đá Cặp #${assignments.indexOf(i) + 1}</span>`;
+    else if (top4SubSet.has(i)) roleHtml = '<span class="badge b-sub">4 Dự bị</span>';
+
+    const topStars = (v.xi || []).slice(0, 4).map(p => `${p.name}${p.mult > 1 ? "(C)" : ""}`).join(", ");
+    return `
+      <tr style="${v.excluded ? "opacity:0.45;" : ""}">
+        <td><b>${rankIdx + 1}</b></td>
+        <td><b>${v.mgr}</b> <span class="rem">(${v.team || v.id})</span></td>
+        <td class="rem">${v.rank ? v.rank.toLocaleString() : "—"} (${v.overall || "—"}đ)</td>
+        <td>${baseOnly.toFixed(1)}</td>
+        <td>
+          <select onchange="onVnPoolChange(${i}, 'chip', this.value)" style="width:92px;">
+            <option value="" ${!v.chip ? "selected" : ""}>Không</option>
+            <option value="3xc" ${v.chip === "3xc" ? "selected" : ""}>TC (3x)</option>
+            <option value="bboost" ${v.chip === "bboost" ? "selected" : ""}>BB (15)</option>
+            <option value="freehit" ${v.chip === "freehit" ? "selected" : ""}>FH</option>
+            <option value="wildcard" ${v.chip === "wildcard" ? "selected" : ""}>WC</option>
+          </select>
+        </td>
+        <td><input type="number" step="0.5" value="${v.adjPts}" style="width:68px;" onchange="onVnPoolChange(${i}, 'adjPts', this.value)"></td>
+        <td><b style="color:#38bdf8; font-size:13.5px;">${v.projPts.toFixed(1)}</b></td>
+        <td class="rem">${topStars || "Chưa có picks"}</td>
+        <td><input type="checkbox" ${v.excluded ? "checked" : ""} onchange="onVnPoolChange(${i}, 'excluded', this.checked)"></td>
+        <td>${roleHtml}</td>
+      </tr>`;
+  }).join("");
+}
+
+function exportMatchupExcel() {
+  if (!analyzed) return;
+  const top4Subs = getSuggestedSubs().slice(0, 4).map(x => x.v);
+
+  const aoa = [
+    [`VN TEAM MATCHUP — GW${targetGw}`, "", "", "", "", "", "", ""],
+    ["#", "Vietnam Manager", "Vietnam Team", "VN ID", "VS", "Opponent Manager", "Opponent Team", "Opp ID"],
+  ];
+
+  oppList.forEach((opp, oIdx) => {
+    const vn = vnPool[assignments[oIdx]];
+    aoa.push([opp.no, vn.mgr, vn.team || "", vn.id, "vs", opp.mgr, opp.team || "", opp.id]);
+  });
+
+  while (aoa.length < 13) aoa.push(["", "", "", "", "", "", "", ""]);
+  aoa.push(["SUBS", "VN Substitutes", "Team", "VN ID", "", "Opp Substitutes", "Team", "Opp ID"]);
+
+  const maxSubRows = Math.max(top4Subs.length, oppSubsImported.length, 4);
+  for (let i = 0; i < maxSubRows; i++) {
+    const vs = top4Subs[i];
+    const os = oppSubsImported[i];
+    aoa.push([
+      `Sub ${i + 1}`,
+      vs ? vs.mgr : "", vs ? (vs.team || "") : "", vs ? vs.id : "",
+      "",
+      os ? os.mgr : "", os ? (os.team || "") : "", os ? os.id : "",
+    ]);
+  }
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws["!cols"] = [{ wch: 7 }, { wch: 22 }, { wch: 22 }, { wch: 11 }, { wch: 5 }, { wch: 22 }, { wch: 22 }, { wch: 11 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, `GW${targetGw}`);
+  XLSX.writeFile(wb, `VN Team - Matchup - GW${targetGw}.xlsx`);
+}
+
+function copyAnnouncement() {
+  if (!analyzed) return;
+  const top4Subs = getSuggestedSubs().slice(0, 4).map(x => x.v);
+  const lines = [`🇻🇳 VIETNAM TEAM LINEUP — GW${targetGw}`, ""];
+  oppList.forEach((opp, oIdx) => {
+    const vn = vnPool[assignments[oIdx]];
+    lines.push(`${opp.no}. ${vn.mgr} (${vn.id}) vs ${opp.mgr} (${opp.id})`);
+  });
+  if (top4Subs.length) {
+    lines.push("", "🔄 Substitutes:");
+    top4Subs.forEach((s, i) => lines.push(`Sub ${i + 1}: ${s.mgr} (${s.id})`));
+  }
+  navigator.clipboard.writeText(lines.join("\n")).then(() => {
+    alert("Đã copy danh sách 11 cặp + 4 dự bị! Bạn chỉ cần dán gửi cho đối thủ / nhóm chat.");
+  });
+}
+
+initPage();
+</script>
+</body>
+</html>

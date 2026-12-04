@@ -262,21 +262,22 @@ function parseRosterText(text) {
     if (!line) continue;
     const parts = line.split(/[\t,;|]+/).map(s => s.trim()).filter(Boolean);
     let idIdx = -1;
-    for (let i = parts.length - 1; i >= 0; i--) {
-      if (/^\d{4,9}$/.test(parts[i])) { idIdx = i; break; }
+    // Duyệt từ phải sang trái (bỏ qua cột đầu tiên để tránh nhầm STT), nhận mọi ID 1–9 chữ số
+    for (let i = parts.length - 1; i >= 1; i--) {
+      if (/^\d{1,9}$/.test(parts[i]) && Number(parts[i]) > 0) { idIdx = i; break; }
     }
     if (idIdx === -1) {
-      const m = line.match(/\b(\d{4,9})\b/);
+      const m = line.match(/(?:^|[\s\-–:|,])(\d{1,9})\s*$/);
       if (!m) continue;
       const tid = Number(m[1]);
-      if (seen.has(tid)) continue;
+      if (tid <= 0 || seen.has(tid)) continue;
       seen.add(tid);
-      const nameClean = line.replace(m[1], "").replace(/^[\d.\-#)\s]+/, "").replace(/[-–:,\s]+$/, "").trim();
+      const nameClean = line.slice(0, m.index).replace(/^[\d.\-#)\s]+/, "").replace(/[-–:,\s]+$/, "").trim();
       rows.push({ mgr: nameClean || `ID ${tid}`, team: "", id: tid });
       continue;
     }
     const tid = Number(parts[idIdx]);
-    if (seen.has(tid)) continue;
+    if (tid <= 0 || seen.has(tid)) continue;
     seen.add(tid);
     const beforeId = parts.slice(0, idIdx).filter((v, idx) => !(idx === 0 && /^\d{1,2}$/.test(v)));
     const mgr = beforeId[0] || `ID ${tid}`;
@@ -328,7 +329,7 @@ function importListFile(inputEl, side) {
       for (let r = 0; r < grid.length; r++) {
         const row = grid[r];
         const rawId = String(row[chosenCol] ?? "").trim();
-        if (!/^\d{4,9}$/.test(rawId)) {
+        if (!/^\d{1,9}$/.test(rawId) || Number(rawId) <= 0) {
           if (extracted.length >= 11) hitGapAfter11 = true;
           continue;
         }

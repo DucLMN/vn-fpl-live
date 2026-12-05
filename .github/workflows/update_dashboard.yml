@@ -6,7 +6,7 @@ on:
       - "matchups/**"
       - "fpl_match_tracker.py"
   schedule:
-    - cron: "*/30 11-23 * * *"  # Kiểm tra mỗi 30 phút (18:00-06:30 giờ VN, mọi ngày kể cả vòng giữa tuần)
+    - cron: "*/30 10-23 * * *"  # Kiểm tra mỗi 30 phút (18:00-06:30 giờ VN, mọi ngày kể cả vòng giữa tuần)
   workflow_dispatch:
     inputs:
       gw:
@@ -58,7 +58,7 @@ jobs:
               ko = fx.get("kickoff_time")
               if ko:
                   dt = datetime.fromisoformat(ko.replace("Z", "+00:00"))
-                  if dt - timedelta(minutes=15) <= now <= dt + timedelta(hours=3, minutes=30):
+                  if dt - timedelta(minutes=45) <= now <= dt + timedelta(hours=3, minutes=30):
                       active = True
                       break
           open(os.environ["GITHUB_OUTPUT"], "a").write(f"should_run={'true' if active else 'false'}\n")

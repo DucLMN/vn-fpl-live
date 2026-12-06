@@ -6,7 +6,7 @@ on:
       - "matchups/**"
       - "fpl_match_tracker.py"
   schedule:
-    - cron: "*/30 10-23 * * *"  # Kiểm tra mỗi 30 phút (18:00-06:30 giờ VN, mọi ngày kể cả vòng giữa tuần)
+    - cron: "7,22,37,52 10-23 * * *" # Chạy mỗi 15 phút vào phút lẻ (né giờ nghẽn :00/:30 của GitHub)
   workflow_dispatch:
     inputs:
       gw:
@@ -48,7 +48,8 @@ jobs:
               open(os.environ["GITHUB_OUTPUT"], "a").write("should_run=false\n")
               raise SystemExit(0)
 
-          fxs = fetch(f"https://fantasy.premierleague.com/api/fixtures/?event={curr['id']}")
+          gw_id = curr["id"]
+          fxs = fetch(f"https://fantasy.premierleague.com/api/fixtures/?event={gw_id}")
           now = datetime.now(timezone.utc)
           active = False
           for fx in fxs:
@@ -58,11 +59,12 @@ jobs:
               ko = fx.get("kickoff_time")
               if ko:
                   dt = datetime.fromisoformat(ko.replace("Z", "+00:00"))
-                  if dt - timedelta(minutes=45) <= now <= dt + timedelta(hours=3, minutes=30):
+                  if dt - timedelta(minutes=65) <= now <= dt + timedelta(hours=3, minutes=30):
                       active = True
                       break
-          open(os.environ["GITHUB_OUTPUT"], "a").write(f"should_run={'true' if active else 'false'}\n")
-          print("Match window active:", active)
+          flag = "true" if active else "false"
+          open(os.environ["GITHUB_OUTPUT"], "a").write(f"should_run={flag}\n")
+          print(f"GW{gw_id} | UTC={now.strftime('%H:%M')} | Match window active: {active}")
           EOF
       - name: Install dependencies
         if: steps.check_live.outputs.should_run == 'true'

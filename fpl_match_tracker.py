@@ -1989,24 +1989,26 @@ function calcMatchProbs(teamA, teamB) {{
     const xp = xpById[id] ?? 2.5;
     const star = statusById[id] === 'in_play' ? '*' : '';
     expDiff += netMult * xp;
-    const sdP = Math.max(1.8, 1.7 * Math.sqrt(Math.max(xp, 0.3)));
+    const sdP = Math.max(2.5, 2.0 * Math.sqrt(Math.max(xp, 0.3)));
     varRem += Math.pow(netMult * sdP, 2);
     if (netMult > 0) diffA.push(`${{names[id]}}${{netMult > 1 ? '(x'+netMult+')' : ''}}${{star}} [${{(netMult*xp).toFixed(1)}}]`);
     if (netMult < 0) diffB.push(`${{names[id]}}${{netMult < -1 ? '(x'+(-netMult)+')' : ''}}${{star}} [${{(-netMult*xp).toFixed(1)}}]`);
   }});
 
   const projMargin = (teamA.net - teamB.net) + expDiff;
+  const t4Cdf = t => 0.5 + (t * (t * t + 6)) / (2 * Math.pow(t * t + 4, 1.5));
+  const isDecided = (varRem === 0);
   let pw, pd, pl, pVnGoal, pOppGoal;
-  if (varRem === 0) {{
+  if (isDecided) {{
     pw = projMargin > 0 ? 1 : 0; pd = projMargin === 0 ? 1 : 0; pl = projMargin < 0 ? 1 : 0;
     pVnGoal = projMargin > 24 ? 1 : 0; pOppGoal = projMargin < -24 ? 1 : 0;
   }} else {{
-    const sd = Math.sqrt(varRem);
-    const cdf = x => 0.5 * (1 + erf((x - projMargin) / (sd * Math.SQRT2)));
+    const scale = Math.sqrt(varRem) * 0.85;
+    const cdf = x => t4Cdf((x - projMargin) / scale);
     pw = 1 - cdf(0.5); pd = cdf(0.5) - cdf(-0.5); pl = cdf(-0.5);
     pVnGoal = 1 - cdf(24.5); pOppGoal = cdf(-24.5);
   }}
-  return {{ projMargin, pw, pd, pl, ev: pw + 0.5 * pd, pVnGoal, pOppGoal, diffA, diffB }};
+  return {{ projMargin, pw, pd, pl, ev: pw + 0.5 * pd, pVnGoal, pOppGoal, isDecided, diffA, diffB }};
 }}
 
 function analyzeOppAmbush(activeVnLineup, activeOppLineup, usedOppChoices) {{
@@ -2529,7 +2531,12 @@ function renderAll() {{
     expVnGoals += pr.pVnGoal;
     expOppGoals += pr.pOppGoal;
     const deltaCls = pr.projMargin > 0.5 ? 'win' : (pr.projMargin < -0.5 ? 'lose' : 'draw');
-    const pwPct = Math.round(pr.pw * 100);
+    const pwPct = pr.isDecided
+      ? (liveDelta > 0 ? 100 : (liveDelta === 0 ? 50 : 0))
+      : Math.min(99, Math.max(1, Math.round(pr.pw * 100)));
+    const winPctLabel = pr.isDecided
+      ? (liveDelta > 0 ? '100% ✓' : (liveDelta < 0 ? '0% ✕' : 'Hòa ✓'))
+      : `${{pwPct}}%`;
     const threat = ambush.perMatchThreat[idx];
     const isTopOppTarget = oppTargetSet.has(idx);
 
@@ -2590,7 +2597,7 @@ function renderAll() {{
           ${{chosenOppId ? `<div class="opp-note">Thay cho: ${{m.opp.mgr}} (${{m.opp.net}}đ)</div>` : ''}}
         </td>
         <td class="${{deltaCls}}"><div>Hiện tại: ${{liveDelta > 0 ? '+'+liveDelta : liveDelta}}</div><div>Dự kiến: ${{pr.projMargin > 0 ? '+' : ''}}${{pr.projMargin.toFixed(1)}}</div>${{goalBadgeHtml}}</td>
-        <td><b class="${{pwPct >= 60 ? 'win' : (pwPct <= 40 ? 'lose' : 'draw')}}">${{pwPct}}%</b> <span class="rem">(EV: ${{pr.ev.toFixed(2)}})</span><div class="bar-wrap"><div class="bar-fill" style="width:${{pwPct}}%"></div></div></td>
+        <td><b class="${{pwPct >= 55 ? 'win' : (pwPct <= 45 ? 'lose' : 'draw')}}">${{winPctLabel}}</b> <span class="rem">(EV: ${{pr.ev.toFixed(2)}})</span><div class="bar-wrap"><div class="bar-fill" style="width:${{pwPct}}%"></div></div></td>
         <td><div class="diff-vn">VN: ${{pr.diffA.join(', ') || '—'}}</div><div class="diff-opp">ĐThủ: ${{pr.diffB.join(', ') || '—'}}</div></td>
         <td>${{threatHtml}}</td>
         <td>${{subCellHtml}}</td>

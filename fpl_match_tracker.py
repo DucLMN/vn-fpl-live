@@ -1920,7 +1920,7 @@ function exportResultExcel() {{
   // Hàng 30..33 (index 29..32): Công thức tổng kết mới của BTC
   aoa[29][5] = 'POINT';       aoa[29][6] = {{ f: 'SUM(B9:B19)' }};                 aoa[29][8] = {{ f: 'SUM(N9:N19)' }};
   aoa[30][5] = 'SCORE';       aoa[30][6] = {{ f: 'IF(G30>I30,G30-I30,0)' }};       aoa[30][8] = {{ f: 'IF(G30<I30,I30-G30,0)' }};
-  aoa[31][5] = 'FINAL SCORE'; aoa[31][6] = {{ f: 'G31+A7+O7' }};                   aoa[31][8] = {{ f: 'I31+A7+O7' }};
+  aoa[31][5] = 'FINAL SCORE';  aoa[31][6] = {{ f: 'G31+IF(G30>I30,O7,IF(G30<I30,A7,A7+O7))' }};  aoa[31][8] = {{ f: 'I31+IF(G30>I30,O7,IF(G30<I30,A7,A7+O7))' }};
   aoa[32][5] = 'Goalscorer';  aoa[32][6] = vnGoalScorers.join(', ') || '-';        aoa[32][8] = oppGoalScorers.join(', ') || '-';
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -2611,11 +2611,11 @@ function renderAll() {{
     const liveDelta = vn.net - opp.net;
     vnTotalPts += vn.net; oppTotalPts += opp.net;
     exportPairs.push({{
-   no: m.no || (idx + 1),
-   vn: {{ id: vn.id, mgr: vn.mgr, team: vn.team || '', net: vn.net }},
-   opp: {{ id: opp.id, mgr: opp.mgr, team: opp.team || '', net: opp.net }},
-   subbedVn: chosenVnId ? m.vn : null,
-   subbedOpp: chosenOppId ? m.opp : null
+  no: m.no || (idx + 1),
+  vn: {{ id: vn.id, mgr: vn.mgr, team: vn.team || '', net: vn.net }},
+  opp: {{ id: opp.id, mgr: opp.mgr, team: opp.team || '', net: opp.net }},
+  subbedVn: (vn.id !== m.vn.id) ? m.vn : null,
+  subbedOpp: (opp.id !== m.opp.id) ? m.opp : null
     }});
     if (liveDelta > 0) liveW++; else if (liveDelta < 0) liveL++; else liveD++;
     const isVnGoal = liveDelta > 24;
@@ -2728,7 +2728,7 @@ function renderAll() {{
       </tr>`;
   }});
 
-    const totalBonusGoals = liveVnGoals + liveOppGoals;
+    const totalBonusGoals = liveW > liveL ? liveOppGoals : (liveL > liveW ? liveVnGoals : (liveVnGoals + liveOppGoals));
     const liveVnScore = liveW > liveL ? (liveW - liveL) : 0;
     const liveOppScore = liveL > liveW ? (liveL - liveW) : 0;
     const liveVnFinal = liveVnScore + totalBonusGoals;

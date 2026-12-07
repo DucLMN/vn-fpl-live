@@ -865,6 +865,9 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
 
   <!-- 1. TỔNG QUAN TỶ SỐ -->
   <div class="summary" id="summary"></div>
+   <div id="editFinalBanner" style="display:none; background:#451a03; border:1px solid #f59e0b; color:#fde68a; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:12.5px;">
+      ✏️ <b>Đang mở chế độ Sửa thay người sau Chung cuộc:</b> Chỉnh lại dự bị VN / Đối thủ ở cột cuối bảng rồi bấm <b>✅ Xác nhận thay dự bị</b> để lưu đè và cập nhật lại FINAL SCORE.
+      </div>
   <div id="confirmBanner" class="confirm-banner"></div>
 
   <!-- 2. BẢNG ĐỐI CHIẾU 11 CẶP ĐẤU CHÍNH THỨC -->
@@ -876,7 +879,9 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
         Xem nhanh khi rê chuột vào 🔍 Soi
       </label>
       <button class="btn btn-confirm" id="confirmBtn" onclick="confirmSubstitutions()">✅ Xác nhận thay dự bị</button>
-      <button class="btn btn-snap" id="snapBtn" onclick="captureSummaryImage()">📸 Tổng hợp</button><button class="btn btn-green" onclick="exportResultExcel()" title="Xuất file Excel kết quả theo mẫu BTC để nộp">📥 Xuất Excel nộp BTC</button>
+      <button class="btn btn-snap" id="snapBtn" onclick="captureSummaryImage()">📸 Tổng hợp</button>
+      <button class="btn btn-green" onclick="exportResultExcel()" title="Xuất file Excel kết quả theo mẫu BTC để nộp">📥 Xuất Excel nộp BTC</button>
+      <button id="btnEditFinalSubs" class="btn" style="background:#d97706; display:none;" onclick="toggleEditFinalSubs()" title="Mở lại cột chọn dự bị để chỉnh sửa sau khi vòng đấu đã kết thúc">✏️ Sửa thay người</button>
       <button class="btn btn-reset" id="resetBtn" onclick="resetSubs()">Khôi phục đội hình gốc</button>
       <button class="btn btn-reset hidden" id="editFinalBtn" onclick="toggleEditFinalSubs()">🔧 Sửa thay người</button>
     </div>
@@ -2065,6 +2070,19 @@ function toggleEditFinalSubs() {{
   renderAll();
 }}
 
+function syncEditFinalUi() {{
+  const btn = document.getElementById('btnEditFinalSubs');
+  const banner = document.getElementById('editFinalBanner');
+  if (btn) {{
+    btn.style.display = currentGwFinished ? '' : 'none';
+    btn.textContent = editFinalSubs ? '🔒 Xong (Về Chung cuộc)' : '✏️ Sửa thay người';
+    btn.style.background = editFinalSubs ? '#475569' : '#d97706';
+  }}
+  if (banner) {{
+    banner.style.display = (currentGwFinished && editFinalSubs) ? 'block' : 'none';
+  }}
+}}
+
 function saveSubsToGitHub() {{
   const vnMap = choicesToMatchNoMap(vnSubChoices);
   const oppMap = choicesToMatchNoMap(oppSubChoices);
@@ -2502,6 +2520,7 @@ function renderAll() {{
   const usedOppSubs = Object.values(oppSubChoices).filter(Boolean);
   const totalUsedBoth = usedVnSubs.length + usedOppSubs.length;
   const isFinalView = currentGwFinished && !editFinalSubs;
+  syncEditFinalUi();
 
   const activeVnLineup = computedMatches.map((m, idx) => vnSubChoices[idx] ? computedVnSubs.find(s => s.id === Number(vnSubChoices[idx])) : m.vn);
   const activeOppLineup = computedMatches.map((m, idx) => oppSubChoices[idx] ? computedOppSubs.find(s => s.id === Number(oppSubChoices[idx])) : m.opp);
@@ -2821,6 +2840,7 @@ function renderAll() {{
   renderTopPlans(activeOppLineup);
   renderSubs(computedVnSubs, 'vnSubHead', 'vnSubBody', vnSubChoices, false, isFinalView);
   renderSubs(computedOppSubs, 'oppSubHead', 'oppSubBody', oppSubChoices, true, isFinalView);
+
 }}
 
 function renderSubs(list, headId, bodyId, choicesMap, isOpp, isFinalView) {{

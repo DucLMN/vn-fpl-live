@@ -2728,7 +2728,7 @@ function renderAll() {{
       </tr>`;
   }});
 
-    const totalBonusGoals = liveW > liveL ? liveOppGoals : (liveL > liveW ? liveVnGoals : (liveVnGoals + liveOppGoals));`).*
+    const totalBonusGoals = liveVnGoals + liveOppGoals;
     const liveVnScore = liveW > liveL ? (liveW - liveL) : 0;
     const liveOppScore = liveL > liveW ? (liveL - liveW) : 0;
     const liveVnFinal = liveVnScore + totalBonusGoals;

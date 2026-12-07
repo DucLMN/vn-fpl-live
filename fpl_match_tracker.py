@@ -585,6 +585,8 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
 <meta name="fpl-build" content="{build_id}">
 <title>{page_title}</title>
 <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"
+  onerror="var s=document.createElement('script');s.src='https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';document.head.appendChild(s);"></script>
 <style>
   * {{ box-sizing: border-box; }}
   body {{ font-family: Inter, Segoe UI, Arial, sans-serif; background: #0f172a; color: #e2e8f0; margin: 16px; }}
@@ -874,7 +876,7 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
         Xem nhanh khi rê chuột vào 🔍 Soi
       </label>
       <button class="btn btn-confirm" id="confirmBtn" onclick="confirmSubstitutions()">✅ Xác nhận thay dự bị</button>
-      <button class="btn btn-snap" id="snapBtn" onclick="captureSummaryImage()">📸 Tổng hợp</button>
+      <button class="btn btn-snap" id="snapBtn" onclick="captureSummaryImage()">📸 Tổng hợp</button><button class="btn btn-green" onclick="exportResultExcel()" title="Xuất file Excel kết quả theo mẫu BTC để nộp">📥 Xuất Excel nộp BTC</button>
       <button class="btn btn-reset" id="resetBtn" onclick="resetSubs()">Khôi phục đội hình gốc</button>
       <button class="btn btn-reset hidden" id="editFinalBtn" onclick="toggleEditFinalSubs()">🔧 Sửa thay người</button>
     </div>
@@ -1762,9 +1764,9 @@ async function captureSummaryImage() {{
 
     const isFinalView = currentGwFinished && !editFinalSubs;
     const scoreLine = isFinalView
-      ? `FINAL SCORE: VN ${{st.liveVnFinal}} – ${{st.liveOppFinal}} Đối thủ (Score ${{st.liveVnScore}}–${{st.liveOppScore}} • Goal ≥25đ: +${{st.liveVnGoals}}/+${{st.liveOppGoals}} • Cặp ${{st.liveW}}-${{st.liveD}}-${{st.liveL}})`
-      : `FINAL SCORE: VN ${{st.liveVnFinal}} – ${{st.liveOppFinal}} Đối thủ (Cặp ${{st.liveW}}–${{st.liveL}}, Hòa ${{st.liveD}} • Goal +${{st.liveVnGoals}}/+${{st.liveOppGoals}}) • Dự kiến: ${{st.expVnFinal.toFixed(1)}}–${{st.expOppFinal.toFixed(1)}}`;
-
+      ? `FINAL SCORE: VN ${{st.liveVnFinal}} – ${{st.liveOppFinal}} Đối thủ (Hiệu số ${{st.liveVnScore}}–${{st.liveOppScore}} • Cách biệt ≥25đ: +${{st.totalBonusGoals}} • Cặp ${{st.liveW}}W-${{st.liveD}}D-${{st.liveL}}L)`
+      : `FINAL SCORE: VN ${{st.liveVnFinal}} – ${{st.liveOppFinal}} Đối thủ (Cặp ${{st.liveW}}–${{st.liveL}}, Hòa ${{st.liveD}} • Cách biệt ≥25đ: +${{st.totalBonusGoals}}) • Dự kiến: ${{st.expVnFinal.toFixed(1)}}–${{st.expOppFinal.toFixed(1)}}`;
+      
     const vnSubEntries = Object.entries(vnSubChoices);
     const oppSubEntries = Object.entries(oppSubChoices);
     const subLines = [];
@@ -1821,6 +1823,120 @@ async function captureSummaryImage() {{
     snapBtn.disabled = false;
     snapBtn.textContent = origText;
   }}
+}}
+
+function exportResultExcel() {{
+  if (typeof XLSX === 'undefined') {{
+    alert('Thư viện xuất Excel (XLSX) chưa tải xong. Vui lòng đợi 2 giây hoặc bấm Ctrl+F5 rồi thử lại.');
+    return;
+  }}
+  if (!lastRenderState || !Array.isArray(lastRenderState.exportPairs) || !lastRenderState.exportPairs.length) {{
+    alert('Chưa có dữ liệu kết quả để xuất.');
+    return;
+  }}
+
+  const pairs = lastRenderState.exportPairs;
+  const activeVnIds = new Set(pairs.map(p => p.vn.id));
+  const activeOppIds = new Set(pairs.map(p => p.opp.id));
+
+  // Tập hợp dự bị: dự bị chưa vào sân + người đá chính bị thay ra
+  const vnBenchAll = [
+    ...(DATA.vn_subs || []).filter(s => !activeVnIds.has(s.id)),
+    ...pairs.filter(p => p.subbedVn).map(p => p.subbedVn)
+  ];
+  const oppBenchAll = [
+    ...(DATA.opp_subs || []).filter(s => !activeOppIds.has(s.id)),
+    ...pairs.filter(p => p.subbedOpp).map(p => p.subbedOpp)
+  ];
+
+  const getBenchPts = s => {{
+    if (!s) return '';
+    try {{
+      if (typeof evalTeam === 'function') return evalTeam(s).net;
+      if (typeof calcTeam === 'function') return calcTeam(s).net;
+    }} catch (e) {{}}
+    return (s.net != null) ? Number(s.net) : 0;
+  }};
+
+  const aoa = Array.from({{ length: 33 }}, () => new Array(15).fill(''));
+
+  // Hàng 7 (index 6): Đếm số cặp cách biệt >24 điểm & Tiêu đề STARTING XI
+  aoa[6][0] = {{ f: 'COUNTIF(A9:A19,"Goal")' }};
+  aoa[6][6] = 'STARTING XI';
+  aoa[6][14] = {{ f: 'COUNTIF(O9:O19,"Goal")' }};
+
+  // Hàng 8 (index 7): Header chuẩn BTC
+  aoa[7] = ['Goal', 'Win', 'Gap', 'ID FPL', 'Player', 'Squad Name', 'Point', 'VS', 'Point', 'Squad Name', 'Player', 'ID FPL', 'Gap', 'Win', 'Goal'];
+
+  const vnGoalScorers = [];
+  const oppGoalScorers = [];
+
+  // Hàng 9..19 (index 8..18): 11 cặp đấu chính thức kèm điểm thực tế
+  for (let i = 0; i < 11; i++) {{
+    const r = 9 + i;
+    const p = pairs[i];
+    const vnPts = p ? Number(p.vn.net || 0) : '';
+    const oppPts = p ? Number(p.opp.net || 0) : '';
+    if (p && (vnPts - oppPts) > 24) vnGoalScorers.push(`${{p.vn.mgr}} (+${{vnPts - oppPts}})`);
+    if (p && (oppPts - vnPts) > 24) oppGoalScorers.push(`${{p.opp.mgr}} (+${{oppPts - vnPts}})`);
+
+    aoa[r - 1] = [
+      {{ f: `IF(C${{r}}>24,"Goal","-")` }},
+      {{ f: `IF(G${{r}}>I${{r}},1,0)` }},
+      {{ f: `G${{r}}-I${{r}}` }},
+      p ? p.vn.id : '',
+      p ? p.vn.mgr : '',
+      p ? (p.vn.team || '') : '',
+      vnPts,
+      'VS',
+      oppPts,
+      p ? (p.opp.team || '') : '',
+      p ? p.opp.mgr : '',
+      p ? p.opp.id : '',
+      {{ f: `I${{r}}-G${{r}}` }},
+      {{ f: `IF(G${{r}}<I${{r}},1,0)` }},
+      {{ f: `IF(M${{r}}>24,"Goal","-")` }}
+    ];
+  }}
+
+  // Hàng 20 (index 19): BENCH PLAYER
+  aoa[19][6] = 'BENCH PLAYER';
+
+  // Hàng 21..28 (index 20..27): Tối đa 8 dự bị mỗi bên kèm điểm
+  for (let i = 0; i < 8; i++) {{
+    const r = 21 + i;
+    const vs = vnBenchAll[i];
+    const os = oppBenchAll[i];
+    aoa[r - 1][3] = vs ? vs.id : '';
+    aoa[r - 1][4] = vs ? vs.mgr : '';
+    aoa[r - 1][5] = vs ? (vs.team || '') : '';
+    aoa[r - 1][6] = vs ? getBenchPts(vs) : '';
+    aoa[r - 1][8] = os ? getBenchPts(os) : '';
+    aoa[r - 1][9] = os ? (os.team || '') : '';
+    aoa[r - 1][10] = os ? os.mgr : '';
+    aoa[r - 1][11] = os ? os.id : '';
+  }}
+
+  // Hàng 30..33 (index 29..32): Công thức tổng kết mới của BTC
+  aoa[29][5] = 'POINT';       aoa[29][6] = {{ f: 'SUM(B9:B19)' }};                 aoa[29][8] = {{ f: 'SUM(N9:N19)' }};
+  aoa[30][5] = 'SCORE';       aoa[30][6] = {{ f: 'IF(G30>I30,G30-I30,0)' }};       aoa[30][8] = {{ f: 'IF(G30<I30,I30-G30,0)' }};
+  aoa[31][5] = 'FINAL SCORE'; aoa[31][6] = {{ f: 'G31+A7+O7' }};                   aoa[31][8] = {{ f: 'I31+A7+O7' }};
+  aoa[32][5] = 'Goalscorer';  aoa[32][6] = vnGoalScorers.join(', ') || '-';        aoa[32][8] = oppGoalScorers.join(', ') || '-';
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!merges'] = [
+    {{ s: {{ r: 6, c: 6 }}, e: {{ r: 6, c: 8 }} }},
+    {{ s: {{ r: 19, c: 6 }}, e: {{ r: 19, c: 8 }} }}
+  ];
+  ws['!cols'] = [
+    {{ wch: 7 }}, {{ wch: 5 }}, {{ wch: 6 }}, {{ wch: 10 }}, {{ wch: 22 }}, {{ wch: 22 }},
+    {{ wch: 7 }}, {{ wch: 5 }}, {{ wch: 7 }}, {{ wch: 22 }}, {{ wch: 22 }}, {{ wch: 10 }},
+    {{ wch: 6 }}, {{ wch: 5 }}, {{ wch: 7 }}
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, `GW${{DATA.gw}}`);
+  XLSX.writeFile(wb, `VN Team - Result - GW${{DATA.gw}}.xlsx`);
 }}
 
 async function copySnapImage() {{
@@ -2483,6 +2599,7 @@ function renderAll() {{
 
   let liveW = 0, liveD = 0, liveL = 0, totalEv = 0, vnTotalPts = 0, oppTotalPts = 0;
   let liveVnGoals = 0, liveOppGoals = 0, expVnGoals = 0, expOppGoals = 0;
+  const exportPairs = [];
   const tbody = document.getElementById('matchBody');
   tbody.innerHTML = '';
 
@@ -2493,6 +2610,13 @@ function renderAll() {{
     const opp = activeOppLineup[idx];
     const liveDelta = vn.net - opp.net;
     vnTotalPts += vn.net; oppTotalPts += opp.net;
+    exportPairs.push({{
+   no: m.no || (idx + 1),
+   vn: {{ id: vn.id, mgr: vn.mgr, team: vn.team || '', net: vn.net }},
+   opp: {{ id: opp.id, mgr: opp.mgr, team: opp.team || '', net: opp.net }},
+   subbedVn: chosenVnId ? m.vn : null,
+   subbedOpp: chosenOppId ? m.opp : null
+    }});
     if (liveDelta > 0) liveW++; else if (liveDelta < 0) liveL++; else liveD++;
     const isVnGoal = liveDelta > 24;
     const isOppGoal = liveDelta < -24;
@@ -2604,32 +2728,35 @@ function renderAll() {{
       </tr>`;
   }});
 
-  const liveVnScore = liveW > liveL ? (liveW - liveL) : 0;
-  const liveOppScore = liveL > liveW ? (liveL - liveW) : 0;
-  const liveVnFinal = liveVnScore + liveVnGoals;
-  const liveOppFinal = liveOppScore + liveOppGoals;
-  const expDiffWins = (2 * totalEv) - computedMatches.length;
-  const expVnFinal = (expDiffWins > 0 ? expDiffWins : 0) + expVnGoals;
-  const expOppFinal = (expDiffWins < 0 ? -expDiffWins : 0) + expOppGoals;
+    const totalBonusGoals = liveVnGoals + liveOppGoals;
+    const liveVnScore = liveW > liveL ? (liveW - liveL) : 0;
+    const liveOppScore = liveL > liveW ? (liveL - liveW) : 0;
+    const liveVnFinal = liveVnScore + totalBonusGoals;
+    const liveOppFinal = liveOppScore + totalBonusGoals;
+    const expDiffWins = (2 * totalEv) - computedMatches.length;
+    const expTotalGoals = expVnGoals + expOppGoals;
+    const expVnFinal = (expDiffWins > 0 ? expDiffWins : 0) + expTotalGoals;
+    const expOppFinal = (expDiffWins < 0 ? -expDiffWins : 0) + expTotalGoals;
 
-  lastRenderState = {{
-    liveW, liveD, liveL, liveVnScore, liveOppScore, liveVnGoals, liveOppGoals,
-    liveVnFinal, liveOppFinal, expVnFinal, expOppFinal, totalEv, vnTotalPts, oppTotalPts, ambush
-  }};
+    lastRenderState = {{
+    liveW, liveD, liveL, liveVnScore, liveOppScore, liveVnGoals, liveOppGoals, totalBonusGoals,
+    liveVnFinal, liveOppFinal, expVnFinal, expOppFinal, expTotalGoals, totalEv, vnTotalPts, oppTotalPts, ambush,
+    exportPairs
+    }};
 
   if (rvPinned && rvCurrentIdx !== null) {{
     document.getElementById('rvPopover').innerHTML = buildRivalsCardHtml(rvCurrentIdx);
   }}
 
   if (isFinalView) {{
-    const outcomeText = liveVnFinal > liveOppFinal ? '🇻🇳 VIETNAM THẮNG!' : (liveVnFinal < liveOppFinal ? '❌ VIETNAM THUA' : '🤝 HÒA NHAU');
-    const outcomeColor = liveVnFinal > liveOppFinal ? '#4ade80' : (liveVnFinal < liveOppFinal ? '#f87171' : '#facc15');
+    const outcomeText = liveW > liveL ? '🇻🇳 VIETNAM THẮNG!' : (liveW < liveL ? '❌ VIETNAM THUA' : '🤝 HÒA NHAU');
+    const outcomeColor = liveW > liveL ? '#4ade80' : (liveW < liveL ? '#f87171' : '#facc15');
     const ptsDiff = vnTotalPts - oppTotalPts;
     document.getElementById('summary').innerHTML = `
       <div class="card">
         <div class="card-title">FINAL SCORE Chung cuộc (GW${{DATA.gw}})</div>
         <div class="score-big" style="color:${{outcomeColor}}">VN ${{liveVnFinal}} – ${{liveOppFinal}} ĐThủ</div>
-        <div class="score-sub"><b>${{outcomeText}}</b> • Score: ${{liveVnScore}}–${{liveOppScore}} • Goal (≥25đ): +${{liveVnGoals}}/+${{liveOppGoals}} • Cặp: ${{liveW}}W-${{liveD}}D-${{liveL}}L</div>
+        <div class="score-sub"><b>${{outcomeText}}</b> • Hiệu số cặp: ${{liveVnScore}}–${{liveOppScore}} • Cách biệt ≥25đ: +${{totalBonusGoals}} (VN:${{liveVnGoals}}, ĐT:${{liveOppGoals}}) • Cặp: ${{liveW}}W-${{liveD}}D-${{liveL}}L</div>
       </div>
       <div class="card">
         <div class="card-title">Tổng điểm 11 cặp</div>
@@ -2656,12 +2783,12 @@ function renderAll() {{
       <div class="card">
         <div class="card-title">FINAL SCORE hiện tại (BTC)</div>
         <div class="score-big">VN ${{liveVnFinal}} – ${{liveOppFinal}} ĐThủ</div>
-        <div class="score-sub">Score: ${{liveVnScore}}–${{liveOppScore}} • Goal (≥25đ): +${{liveVnGoals}}/+${{liveOppGoals}} • Cặp: ${{liveW}}–${{liveL}} (Hòa ${{liveD}})</div>
+        <div class="score-sub">Hiệu số cặp: ${{liveVnScore}}–${{liveOppScore}} • Cách biệt ≥25đ: +${{totalBonusGoals}} (VN:${{liveVnGoals}}, ĐT:${{liveOppGoals}}) • Cặp: ${{liveW}}–${{liveL}} (Hòa ${{liveD}})</div>
       </div>
       <div class="card">
         <div class="card-title">FINAL SCORE Kỳ vọng (xPts)</div>
         <div class="score-big" style="color:#4ade80">${{expVnFinal.toFixed(1)}} – ${{expOppFinal.toFixed(1)}}</div>
-        <div class="score-sub">Cặp EV: ${{totalEv.toFixed(2)}}–${{(computedMatches.length - totalEv).toFixed(2)}} • xGoal: +${{expVnGoals.toFixed(1)}}/+${{expOppGoals.toFixed(1)}}</div>
+        <div class="score-sub">Cặp EV: ${{totalEv.toFixed(2)}}–${{(computedMatches.length - totalEv).toFixed(2)}} • xGoal ≥25đ: +${{expTotalGoals.toFixed(1)}}</div>
       </div>
       <div class="card">
         <div class="card-title">Nếu ĐThủ phản công tối ưu</div>

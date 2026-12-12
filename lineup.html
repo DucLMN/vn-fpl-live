@@ -86,6 +86,17 @@
   .diff-opp { color: #fca5a5; font-size: 11px; }
   .hidden { display: none !important; }
   .row-locked td { background: #1e293b !important; box-shadow: inset 3px 0 0 #f59e0b; }
+  .disc-alert-box {
+    background: #1c1917; border: 1.5px solid #ef4444; border-radius: 10px;
+    padding: 11px 14px; margin-bottom: 14px; font-size: 12.5px; line-height: 1.55;
+  }
+  .disc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 900px) { .disc-grid { grid-template-columns: 1fr; } }
+  .b-banned { background: #991b1b; color: #fecaca; border: 1px solid #ef4444; }
+  .b-check { background: #78350f; color: #fde68a; border: 1px solid #f59e0b; }
+  .b-risk4 { background: #713f12; color: #fef08a; border: 1px solid #eab308; }
+  .b-risk3 { background: #1e3a8a; color: #bfdbfe; border: 1px solid #3b82f6; }
+  .b-ok { background: #0f172a; color: #94a3b8; border: 1px solid #334155; }
 </style>
 </head>
 <body>
@@ -139,6 +150,10 @@
     <div class="row-flex">
       <label class="rem"><b>Vòng đấu (GW):</b></label>
       <input type="number" id="targetGwInput" style="width:74px;" placeholder="Tự động">
+      <label class="rem" style="margin-left:6px;" title="Mốc GW bắt đầu cộng dồn lượt Hit (BTC: GW1)"><b>Tích Hit từ GW:</b></label>
+      <input type="number" id="hitStartGwInput" style="width:58px;" value="1" min="1" max="38" onchange="saveHitRuleConfig()">
+      <label class="rem" style="margin-left:4px;" title="Mốc GW bắt đầu áp dụng án phạt thẻ/chấn thương (BTC: GW15)"><b>Áp dụng từ GW:</b></label>
+      <input type="number" id="hitApplyGwInput" style="width:58px;" value="15" min="1" max="38" onchange="saveHitRuleConfig()">
       <label class="rem" style="margin-left:6px;"><b>Chiến lược ghép cặp:</b></label>
       <select id="strategyMode" onchange="if(analyzed) runOpTEAMize()">
         <option value="max_ev">🏆 Tối ưu Tổng EV 11 cặp (Điền Kỵ đua ngựa)</option>
@@ -156,6 +171,7 @@
   <!-- KẾT QUẢ PHÂN TÍCH -->
   <div id="resultArea" class="hidden">
     <div class="summary" id="summaryCards"></div>
+    <div id="discAlertBox" class="disc-alert-box hidden"></div>
 
     <!-- BẢNG 11 CẶP ĐỀ XUẤT -->
     <div class="panel-head" style="margin-top:8px;">
@@ -218,6 +234,7 @@
             <th>Cộng/Trừ tay (+/-)</th>
             <th>xPts Hiệu dụng</th>
             <th>Captain dự kiến &amp; Trụ cột</th>
+            <th>Hit / Thẻ phạt</th>
             <th>Nghỉ vòng</th>
             <th>Vai trò</th>
           </tr>
@@ -277,13 +294,143 @@ let oppList = [];
 let assignments = [];
 let lockedSlots = {};
 let oppSubsImported = [];
+let oppSubsDisc = [];
+const STORAGE_HIT_START = "fpl_hit_start_gw_v2";
+const STORAGE_HIT_APPLY = "fpl_hit_apply_gw_v2";
 
 function initPage() {
   try {
     const saved = localStorage.getItem(STORAGE_VN_ROSTER);
     if (saved) document.getElementById("vnInput").value = saved;
+    const savedStart = localStorage.getItem(STORAGE_HIT_START);
+    const savedApply = localStorage.getItem(STORAGE_HIT_APPLY);
+    if (savedStart && document.getElementById("hitStartGwInput")) document.getElementById("hitStartGwInput").value = savedStart;
+    if (savedApply && document.getElementById("hitApplyGwInput")) document.getElementById("hitApplyGwInput").value = savedApply;
   } catch (e) {}
   updateCounts();
+}
+
+function saveHitRuleConfig() {
+  try {
+    localStorage.setItem(STORAGE_HIT_START, document.getElementById("hitStartGwInput")?.value || "1");
+    localStorage.setItem(STORAGE_HIT_APPLY, document.getElementById("hitApplyGwInput")?.value || "15");
+  } catch (e) {}
+}
+
+function evalDisciplinePreDeadline(historyCurrent, targetGwNum, startGw = 1, applyGw = 15) {
+  const hitsByGw = {};
+  (historyCurrent || []).forEach(h => {
+    const ev = Number(h.event || 0);
+    const cost = Number(h.event_transfers_cost || 0);
+    if (ev > 0) hitsByGw[ev] = Math.floor(cost / 4);
+  });
+
+  let accum = 0, totalHits = 0, outMin = 0, outMax = 0;
+  const log = [];
+
+  // Giai đoạn 1 (startGw .. applyGw - 1): Chỉ cộng dồn lượt Hit
+  const preEnd = Math.min(targetGwNum, applyGw);
+  for (let gw = startGw; gw < preEnd; gw++) {
+    const h = hitsByGw[gw] || 0;
+    if (h > 0) {
+      accum += h;
+      totalHits += h;
+      log.push(`GW${gw}: ${h}h (-${h * 4})`);
+    }
+  }
+
+  // Giai đoạn 2 (từ applyGw trở đi): Áp dụng đầy đủ 8 điều khoản & trừ 5 hits sau mỗi vòng thụ án
+  for (let gw = applyGw; gw < targetGwNum; gw++) {
+    const h = hitsByGw[gw] || 0;
+    totalHits += h;
+
+    let alreadyOutMin = (gw <= outMin);
+    let alreadyOutMax = (gw <= outMax);
+
+    if (!alreadyOutMin && accum >= 5) {
+      alreadyOutMin = true;
+      alreadyOutMax = true;
+      accum -= 5;
+      outMin = Math.max(outMin, gw);
+      outMax = Math.max(outMax, gw);
+      log.push(`GW${gw}: 🏥 Thụ án tích lũy (-5 → còn ${accum}/5)`);
+    }
+
+    if (h > 0) {
+      if (alreadyOutMin) {
+        outMin += h;
+        outMax += h;
+        log.push(`GW${gw}: +${h}h khi đang nghỉ → +${h} vòng (đến GW${outMin})`);
+      } else {
+        if (alreadyOutMax) outMax += h;
+        if (h >= 5) {
+          outMin = Math.max(outMin, gw + 2);
+          outMax = Math.max(outMax, gw + 3);
+          accum = (accum + h) >= 5 ? ((accum + h) % 5) : (accum + h);
+          log.push(`GW${gw}: ${h}h → 🟥/🏥 Nghỉ đến GW${gw + 2} (Dự bị: GW${gw + 3})`);
+        } else if (h === 4) {
+          outMin = Math.max(outMin, gw + 1);
+          outMax = Math.max(outMax, gw + 2);
+          accum = (accum + h) >= 5 ? (accum + h - 5) : (accum + h);
+          log.push(`GW${gw}: 4h → 🟥/🏥 Nghỉ đến GW${gw + 1} (Dự bị: GW${gw + 2})`);
+        } else if (h === 3) {
+          outMin = Math.max(outMin, gw);
+          outMax = Math.max(outMax, gw + 1);
+          accum += h;
+          if (accum >= 5) {
+            accum -= 5;
+            outMax = Math.max(outMax, gw + 1);
+          }
+          log.push(`GW${gw}: 3h → 🟥 (Nếu Dự bị: nghỉ GW${gw + 1}, còn ${accum}/5)`);
+        } else {
+          accum += h;
+          if (accum >= 5) {
+            accum -= 5;
+            log.push(`GW${gw}: ${h}h (chạm 5) → 🏥 H1 (sau vòng còn ${accum}/5)`);
+          } else {
+            log.push(`GW${gw}: ${h}h (${h === 2 ? "🟨 " : ""}${accum}/5)`);
+          }
+        }
+      }
+    }
+  }
+
+  const backlogGws = targetGwNum >= applyGw ? Math.floor(accum / 5) : 0;
+  const effOutMin = backlogGws > 0 ? Math.max(outMin, targetGwNum - 1) + backlogGws : outMin;
+  const effOutMax = backlogGws > 0 ? Math.max(outMax, targetGwNum - 1) + backlogGws : outMax;
+  const banned = (targetGwNum >= applyGw) && (targetGwNum <= effOutMin);
+  const checkRole = (targetGwNum >= applyGw) && !banned && (targetGwNum <= effOutMax);
+  const accumAfter = backlogGws > 0 ? (accum % 5) : accum;
+
+  const status = banned ? "BANNED" : (checkRole ? "CHECK_ROLE" : (accum === 4 ? "RISK_4" : (accum === 3 ? "RISK_3" : "OK")));
+  let label = `${accum}/5 Hits`;
+  let reason = "";
+  if (banned) {
+    label = `⛔ CẤM ĐÁ (nghỉ đến GW${effOutMin})`;
+    reason = backlogGws > 0 && targetGwNum > outMin
+      ? `Tích lũy ${accum} hits → chấn thương đến hết GW${effOutMin} (GW${effOutMin + 1} còn ${accumAfter}/5)`
+      : `Đang thụ án treo giò/chấn thương đến hết GW${effOutMin}`;
+  } else if (checkRole) {
+    label = `⚠️ CHECK VAI TRÒ`;
+    reason = `Nghi vấn bị cấm đến GW${effOutMax} nếu vòng trước ngồi dự bị (đối chiếu bảng BTC)`;
+  } else if (accum === 4) {
+    label = `⚠️ 4/5 Hits`;
+    reason = "Còn 1 hit nữa là chấn thương H1 (5/5)";
+  }
+
+  return { status, banned, checkRole, accum, accumAfter, backlogGws, totalHits, outUntilMin: effOutMin, outUntilMax: effOutMax, label, reason, log: log.slice(-5) };
+}
+
+function renderDiscBadge(disc, compact = false) {
+  if (!disc) return "";
+  const clsMap = { BANNED: "b-banned", CHECK_ROLE: "b-check", RISK_4: "b-risk4", RISK_3: "b-risk3", OK: "b-ok" };
+  const tipParts = [];
+  if (disc.reason) tipParts.push(disc.reason);
+  tipParts.push(`Tổng từ mốc tính: ${disc.totalHits} hits`);
+  if (disc.log && disc.log.length) tipParts.push("Lịch sử: " + disc.log.join(" | "));
+  const safeTip = tipParts.join(" — ").replace(/"/g, "&quot;");
+  const txt = compact && disc.status === "BANNED" ? `⛔ CẤM (→GW${disc.outUntilMin})` : disc.label;
+  return `<span class="badge ${clsMap[disc.status] || "b-ok"}" style="margin-left:0;" title="${safeTip}">${txt}</span>`;
 }
 
 function saveVnRoster() {
@@ -769,21 +916,33 @@ async function analyzeAndOpTEAMize() {
     xptsSourceLabel = solioInfoNote || "FPL Model (xG/xA + ep_next)";
     playersMap = buildPlayersXpts(bs, fixtures, solioObj);
 
+    const hitStartGw = Math.max(1, Number(document.getElementById("hitStartGwInput")?.value || 1));
+    const hitApplyGw = Math.max(1, Number(document.getElementById("hitApplyGwInput")?.value || 15));
+    const pSubsEl = document.getElementById("pAwaySubs");
+    if (pSubsEl && pSubsEl.value.trim() && !oppSubsImported.length) {
+      oppSubsImported = parseOppSubsText(pSubsEl.value);
+    }
+
     const allFetch = [
       ...vnRaw.map(x => ({ ...x, side: "vn" })),
       ...oppRaw.map((x, i) => ({ ...x, no: i + 1, side: "opp" })),
+      ...oppSubsImported.map((x, i) => ({ ...x, subNo: i + 1, side: "opp_sub" })),
     ];
     let done = 0;
-    setStatus(`3/4: Đang tải đội hình GW${basePicksGw} của ${allFetch.length} HLV qua Cloudflare Worker...`);
+    setStatus(`3/4: Đang tải đội hình GW${basePicksGw} & lịch sử Hit của ${allFetch.length} HLV qua Cloudflare Worker...`);
 
     const fetched = await fetchWithPool(allFetch, 6, async item => {
-      let picks = [], overall = 0, rank = 0, apiTeamName = "";
+      let picks = [], overall = 0, rank = 0, apiTeamName = "", histCurrent = [];
       try {
-        const [pRes, eRes] = await Promise.all([
-          fetch(`${WORKER_URL}/picks?entry=${item.id}&event=${basePicksGw}`),
-          fetch(`${WORKER_URL}/entry?entry=${item.id}`),
-        ]);
-        if (pRes.ok) {
+        const reqs = item.side === "opp_sub"
+          ? [null, null, fetch(`${WORKER_URL}/history?entry=${item.id}`).catch(() => null)]
+          : [
+              fetch(`${WORKER_URL}/picks?entry=${item.id}&event=${basePicksGw}`),
+              fetch(`${WORKER_URL}/entry?entry=${item.id}`),
+              fetch(`${WORKER_URL}/history?entry=${item.id}`).catch(() => null),
+            ];
+        const [pRes, eRes, hRes] = await Promise.all(reqs);
+        if (pRes && pRes.ok) {
           const pj = await pRes.json();
           if (Array.isArray(pj.picks)) picks = pj.picks.map(p => p.element);
           if (pj.entry_history) {
@@ -791,27 +950,34 @@ async function analyzeAndOpTEAMize() {
             rank = pj.entry_history.overall_rank || 0;
           }
         }
-        if (eRes.ok) {
+        if (eRes && eRes.ok) {
           const ej = await eRes.json();
           apiTeamName = ej.name || "";
           if (!overall) overall = ej.summary_overall_points || 0;
           if (!rank) rank = ej.summary_overall_rank || 0;
         }
+        if (hRes && hRes.ok) {
+          const hj = await hRes.json();
+          if (Array.isArray(hj.current)) histCurrent = hj.current;
+        }
       } catch (e) {}
+      const disc = evalDisciplinePreDeadline(histCurrent, targetGw, hitStartGw, hitApplyGw);
       done++;
       setStatus(`3/4: Đã tải ${done}/${allFetch.length} HLV (GW${basePicksGw} → dự phóng GW${targetGw})...`);
-      return { ...item, team: item.team || apiTeamName, overall, rank, rawSquad: picks };
+      return { ...item, team: item.team || apiTeamName, overall, rank, rawSquad: picks, disc };
     });
 
     vnPool = fetched.filter(x => x.side === "vn").map(x => {
       const best = selectBestLineup(x.rawSquad, "", 0);
-      return { ...x, chip: "", adjPts: 0, excluded: false, xi: best.active, cap: best.cap, projPts: best.projPts };
+      return { ...x, chip: "", adjPts: 0, excluded: Boolean(x.disc && x.disc.banned), xi: best.active, cap: best.cap, projPts: best.projPts };
     });
 
     oppList = fetched.filter(x => x.side === "opp").map(x => {
       const best = selectBestLineup(x.rawSquad, "", 0);
       return { ...x, adjPts: 0, xi: best.active, cap: best.cap, projPts: best.projPts };
     });
+
+    oppSubsDisc = fetched.filter(x => x.side === "opp_sub");
 
     analyzed = true;
     document.getElementById("resGwLabel").textContent = targetGw;
@@ -915,6 +1081,75 @@ function getSuggestedSubs() {
     .sort((a, b) => b.v.projPts - a.v.projPts);
 }
 
+function getAllBenchForExport() {
+  const starterSet = new Set(assignments);
+  const eligible = vnPool
+    .map((v, i) => ({ v, i }))
+    .filter(x => !x.v.excluded && !starterSet.has(x.i))
+    .sort((a, b) => b.v.projPts - a.v.projPts);
+  const excludedRest = vnPool
+    .map((v, i) => ({ v, i }))
+    .filter(x => x.v.excluded && !starterSet.has(x.i))
+    .sort((a, b) => b.v.projPts - a.v.projPts);
+  return [...eligible, ...excludedRest].slice(0, 8);
+}
+
+function renderDisciplineBanner() {
+  const box = document.getElementById("discAlertBox");
+  if (!box) return;
+  const vnItems = [];
+  const oppItems = [];
+
+  vnPool.forEach(v => {
+    const d = v.disc;
+    if (!d) return;
+    if (d.status === "BANNED") {
+      vnItems.push(`<div style="color:#f87171;">• <b>${v.mgr}</b>: <b>${d.label}</b> — ${d.reason} <span class="rem">(Đã tự tích Nghỉ vòng • Tổng: ${d.totalHits}h)</span></div>`);
+    } else if (d.status === "CHECK_ROLE") {
+      vnItems.push(`<div style="color:#fde68a;">• <b>${v.mgr}</b>: <b>${d.label}</b> — ${d.reason} <span class="rem">(Tổng: ${d.totalHits}h)</span></div>`);
+    } else if (d.status === "RISK_4") {
+      vnItems.push(`<div style="color:#fef08a;">• <b>${v.mgr}</b>: <b>${d.label}</b> — ${d.reason} <span class="rem">(Tổng: ${d.totalHits}h)</span></div>`);
+    }
+  });
+
+  oppList.forEach(o => {
+    const d = o.disc;
+    if (!d) return;
+    if (d.status === "BANNED") {
+      oppItems.push(`<div style="color:#f87171;">• <b>🚨 Cặp #${o.no} ${o.mgr}</b> (Đá chính): <b>${d.label}</b> — ${d.reason} <span class="rem">(Tổng: ${d.totalHits}h)</span></div>`);
+    } else if (d.status === "CHECK_ROLE") {
+      oppItems.push(`<div style="color:#fde68a;">• <b>⚠️ Cặp #${o.no} ${o.mgr}</b> (Đá chính): <b>${d.label}</b> — ${d.reason} <span class="rem">(Tổng: ${d.totalHits}h)</span></div>`);
+    } else if (d.status === "RISK_4") {
+      oppItems.push(`<div style="color:#fef08a;">• <b>Cặp #${o.no} ${o.mgr}</b> (Đá chính): <b>${d.label}</b> — 1 hit nữa dính chấn thương H1 <span class="rem">(Tổng: ${d.totalHits}h)</span></div>`);
+    }
+  });
+
+  (oppSubsDisc || []).forEach(os => {
+    const d = os.disc;
+    if (!d) return;
+    if (d.status === "BANNED" || d.status === "CHECK_ROLE") {
+      oppItems.push(`<div style="color:#fdba74;">• <b>Dự bị #${os.subNo} ${os.mgr}</b>: <b>${d.label}</b> — ${d.reason} <span class="rem">(Tổng: ${d.totalHits}h)</span></div>`);
+    }
+  });
+
+  if (!vnItems.length && !oppItems.length) {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  box.innerHTML = `
+    <div class="disc-grid">
+      <div>
+        <div style="font-weight:700; color:#7dd3fc; margin-bottom:5px;">🇻🇳 Tình trạng Hit / Chấn thương Vietnam Team (Trước GW${targetGw})</div>
+        ${vnItems.length ? vnItems.join("") : '<div style="color:#4ade80;">✓ Cả 19 HLV VN đều đủ điều kiện ra sân (không có ai chạm ngưỡng 4–5 hits).</div>'}
+      </div>
+      <div>
+        <div style="font-weight:700; color:#fda4af; margin-bottom:5px;">🕵️ Soi Đối thủ (Cảnh báo Chấn thương / Treo giò trước GW${targetGw})</div>
+        ${oppItems.length ? oppItems.join("") : '<div style="color:#94a3b8;">Chưa phát hiện đối thủ nào bị cấm đá hoặc cận ngưỡng 4/5 hits.</div>'}
+      </div>
+    </div>`;
+}
+
 function renderResults() {
   let totalEv = 0, vnSumPts = 0, oppSumPts = 0, favCount = 0;
 
@@ -936,20 +1171,21 @@ function renderResults() {
       .sort((a, b) => b.cand.projPts - a.cand.projPts)
       .map(({ cand, cIdx }) => {
         const tag = assignments.includes(cIdx) && cIdx !== vIdx ? ` [Cặp #${assignments.indexOf(cIdx) + 1}]` : "";
-        return `<option value="${cIdx}" ${cIdx === vIdx ? "selected" : ""}>${cand.mgr} (${cand.projPts.toFixed(1)}đ)${tag}</option>`;
+        const dTag = cand.disc ? (cand.disc.banned ? " [⛔Cấm]" : (cand.disc.status === "RISK_4" ? " [⚠️4/5h]" : "")) : "";
+        return `<option value="${cIdx}" ${cIdx === vIdx ? "selected" : ""}>${cand.mgr} (${cand.projPts.toFixed(1)}đ)${dTag}${tag}</option>`;
       }).join("");
 
     return `
       <tr class="${isLocked ? "row-locked" : ""}">
         <td><b>#${opp.no}</b></td>
         <td>
-          <b>${opp.mgr}</b> <span class="rem">(${opp.team || opp.id})</span><br>
+          <b>${opp.mgr}</b> <span class="rem">(${opp.team || opp.id})</span> ${renderDiscBadge(opp.disc, true)}<br>
           <span class="rem">C dự kiến: <b>${opp.cap ? opp.cap.name : "—"}</b> | OR: ${opp.rank ? opp.rank.toLocaleString() : "—"}</span>
         </td>
         <td><b style="font-size:14px;">${opp.projPts.toFixed(1)}</b></td>
         <td>
           <select onchange="onManualAssign(${oIdx}, this.value)" style="max-width:220px;">${vnOpts}</select>
-          ${vn.chip ? `<span class="badge b-chip">${vn.chip.toUpperCase()}</span>` : ""}
+          ${vn.chip ? `<span class="badge b-chip">${vn.chip.toUpperCase()}</span>` : ""} ${renderDiscBadge(vn.disc, true)}
           <div class="rem" style="margin-top:3px;">C dự kiến: <b>${vn.cap ? vn.cap.name : "—"}</b> | ${vn.team || vn.id}</div>
         </td>
         <td><b style="font-size:14px; color:#38bdf8;">${vn.projPts.toFixed(1)}</b></td>
@@ -998,13 +1234,19 @@ function renderResults() {
     </div>
   `;
 
-  document.getElementById("subsSuggestLine").innerHTML = subs.length
-    ? subs.map((x, idx) =>
-        `<span style="display:inline-block; margin:3px 8px 3px 0; padding:4px 9px; border-radius:6px; background:${idx < 8 ? "#0c4a6e" : "#1e293b"}; border:1px solid ${idx < 8 ? "#0284c7" : "#334155"};">
-          <b>${idx < 8 ? `Sub #${idx + 1}: ` : ""}${x.v.mgr}</b> (${x.v.projPts.toFixed(1)} xPts • C: ${x.v.cap ? x.v.cap.name : "—"})
-        </span>`
-      ).join("")
-    : "Không còn dự bị dư.";
+  const excludedBench = vnPool.map((v, i) => ({ v, i })).filter(x => x.v.excluded && !new Set(assignments).has(x.i));
+  const eligibleHtml = subs.map((x, idx) =>
+    `<span style="display:inline-block; margin:3px 8px 3px 0; padding:4px 9px; border-radius:6px; background:${idx < 8 ? "#0c4a6e" : "#1e293b"}; border:1px solid ${idx < 8 ? "#0284c7" : "#334155"};">
+      <b>${idx < 8 ? `Sub #${idx + 1}: ` : ""}${x.v.mgr}</b> (${x.v.projPts.toFixed(1)} xPts • C: ${x.v.cap ? x.v.cap.name : "—"}) ${renderDiscBadge(x.v.disc, true)}
+    </span>`
+  ).join("");
+  const excludedHtml = excludedBench.map(x =>
+    `<span style="display:inline-block; margin:3px 8px 3px 0; padding:4px 9px; border-radius:6px; background:#3b1219; border:1px solid #ef4444; color:#fecaca;">
+      <b>${x.v.mgr}</b> ${renderDiscBadge(x.v.disc, true)} <span style="font-size:11px;">(Nghỉ / Cấm thay vào)</span>
+    </span>`
+  ).join("");
+  document.getElementById("subsSuggestLine").innerHTML = (eligibleHtml + excludedHtml) || "Không còn dự bị dư.";
+  renderDisciplineBanner();
 
   const starterSet = new Set(assignments);
   const top8SubSet = new Set(top8Subs.map(x => x.i));
@@ -1036,6 +1278,10 @@ function renderResults() {
         <td><input type="number" step="0.5" value="${v.adjPts}" style="width:68px;" onchange="onVnPoolChange(${i}, 'adjPts', this.value)"></td>
         <td><b style="color:#38bdf8; font-size:13.5px;">${v.projPts.toFixed(1)}</b></td>
         <td class="rem">${topStars || "Chưa có picks"}</td>
+        <td>
+          ${renderDiscBadge(v.disc)}
+          <div class="rem" style="font-size:10.5px; margin-top:2px;">Tổng: <b>${v.disc ? v.disc.totalHits : 0}</b>h${v.disc && v.disc.log.length ? " • " + v.disc.log[v.disc.log.length - 1] : ""}</div>
+        </td>
         <td><input type="checkbox" ${v.excluded ? "checked" : ""} onchange="onVnPoolChange(${i}, 'excluded', this.checked)"></td>
         <td>${roleHtml}</td>
       </tr>`;
@@ -1050,7 +1296,7 @@ function exportMatchupExcel() {
   }
   const pSubs = document.getElementById("pAwaySubs");
   if (pSubs && pSubs.value.trim()) oppSubsImported = parseOppSubsText(pSubs.value);
-  const top8Subs = getSuggestedSubs().slice(0, 8).map(x => x.v);
+  const top8Subs = getAllBenchForExport().map(x => x.v);
 
   const aoa = Array.from({ length: 33 }, () => new Array(15).fill(""));
   aoa[6][0] = { f: 'COUNTIF(A9:A19,"Goal")' };
@@ -1098,7 +1344,7 @@ function exportMatchupExcel() {
 
   aoa[29][5] = "POINT";       aoa[29][6] = { f: "SUM(B9:B19)" };                aoa[29][8] = { f: "SUM(N9:N19)" };
   aoa[30][5] = "SCORE";       aoa[30][6] = { f: "IF(G30>I30,G30-I30,0)" };      aoa[30][8] = { f: "IF(G30<I30,I30-G30,0)" };
-  aoa[31][5] = "FINAL SCORE"; aoa[31][6] = { f: "G31+A7+O7" };                     aoa[31][8] = { f: "I31+A7+O7" };
+  aoa[31][5] = "FINAL SCORE"; aoa[31][6] = { f: "G31+IF(G30>I30,O7,IF(G30<I30,A7,A7+O7))" }; aoa[31][8] = { f: "I31+IF(G30>I30,O7,IF(G30<I30,A7,A7+O7))" };
   aoa[32][5] = "Goalscorer";
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -1218,7 +1464,7 @@ async function renderFrozenPoster() {
   const awayMgr = document.getElementById("pAwayMgr").value.trim();
   const awayId = document.getElementById("pAwayId").value.trim();
 
-  const subs8 = getSuggestedSubs().slice(0, 8).map(x => x.v);
+  const subs8 = getAllBenchForExport().map(x => x.v);
   const stage = document.getElementById("posterStage");
   const bgStyle = posterAssets.bg
     ? `background: url('${posterAssets.bg}') center/cover no-repeat;`

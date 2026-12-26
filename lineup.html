@@ -1471,44 +1471,46 @@ async function renderFrozenPoster() {
     : `background: radial-gradient(circle at 50% 25%, #0c4a6e 0%, #082f49 40%, #020617 100%);`;
 
   const logoTag = (src, fallback) => src
-    ? `<img src="${src}" style="width:116px; height:116px; object-fit:contain; filter:drop-shadow(0 0 12px rgba(56,189,248,0.65));">`
-    : `<div style="width:110px; height:110px; margin:0 auto; border-radius:50%; border:2px solid #38bdf8; display:flex; align-items:center; justify-content:center; font-family:Cinzel,serif; font-weight:900; font-size:28px; color:#bae6fd; background:rgba(15,23,42,0.75);">${fallback}</div>`;
+    ? `<img src="${src}" style="width:112px; height:112px; object-fit:contain; filter:drop-shadow(0 0 12px rgba(56,189,248,0.65));">`
+    : `<div style="width:108px; height:108px; margin:0 auto; border-radius:50%; border:2px solid #38bdf8; display:flex; align-items:center; justify-content:center; font-family:Cinzel,serif; font-weight:900; font-size:28px; color:#bae6fd; background:rgba(15,23,42,0.75);">${fallback}</div>`;
 
-  // Tự co nhẹ cỡ chữ nếu tên quá dài (>22 ký tự) để giữ đúng 1 dòng cân đối
+  // Tự co nhẹ cỡ chữ theo độ dài tên để luôn rõ nét và giữ đúng 1 dòng cân đối
   const fitName = (name, basePx) => {
     const s = String(name || "");
-    const px = s.length > 26 ? basePx - 2.5 : (s.length > 22 ? basePx - 1.5 : basePx);
+    const px = s.length > 26
+      ? Math.max(14.5, basePx - 3.5)
+      : (s.length > 22 ? basePx - 2 : (s.length > 19 ? basePx - 1 : basePx));
     return `<span style="font-size:${px}px; white-space:nowrap;">${s}</span>`;
   };
 
-  // Hệ cột đối xứng tuyệt đối (Tổng = 892px, tâm VS cả 3 bảng đều ở đúng 446px):
-  // Bảng Mgr:          104 | 264 | 156 (=56+44+56) | 264 | 104
-  // Bảng Players/Sub:  104 | 264 | 56 | 44 | 56    | 264 | 104
+  // Hệ cột đối xứng tuyệt đối (Tổng = 900px, tâm VS cả 3 bảng đều ở đúng 450px):
+  // Bảng Mgr:          110 | 272 | 136 (=48+40+48) | 272 | 110
+  // Bảng Players/Sub:  110 | 272 | 48 | 40 | 48    | 272 | 110
   const colgroupMgr = `
     <colgroup>
-      <col style="width:104px;"><col style="width:264px;">
-      <col style="width:156px;">
-      <col style="width:264px;"><col style="width:104px;">
+      <col style="width:110px;"><col style="width:272px;">
+      <col style="width:136px;">
+      <col style="width:272px;"><col style="width:110px;">
     </colgroup>`;
   const colgroup7 = `
     <colgroup>
-      <col style="width:104px;"><col style="width:264px;">
-      <col style="width:56px;"><col style="width:44px;"><col style="width:56px;">
-      <col style="width:264px;"><col style="width:104px;">
+      <col style="width:110px;"><col style="width:272px;">
+      <col style="width:48px;"><col style="width:40px;"><col style="width:48px;">
+      <col style="width:272px;"><col style="width:110px;">
     </colgroup>`;
 
   const starterRows = Array.from({ length: 11 }, (_, i) => {
     const opp = oppList[i] || { id: "", mgr: "" };
     const vn = oppList[i] ? vnPool[assignments[i]] : { id: "", mgr: "" };
     const bg = i % 2 === 0 ? "rgba(8,25,46,0.82)" : "rgba(13,38,68,0.82)";
-    return `<tr style="background:${bg}; height:39px;">
-      <td style="color:#7dd3fc; font-weight:700; font-size:15.5px;">${vn.id}</td>
-      <td style="font-weight:700; color:#ffffff;">${fitName(vn.mgr, 16.5)}</td>
+    return `<tr style="background:${bg}; height:42px;">
+      <td style="color:#7dd3fc; font-weight:700; font-size:18px;">${vn.id}</td>
+      <td style="font-weight:700; color:#ffffff;">${fitName(vn.mgr, 20.5)}</td>
       <td></td>
-      <td style="color:#38bdf8; font-weight:800; font-size:14px;">VS</td>
+      <td style="color:#38bdf8; font-weight:800; font-size:15.5px;">VS</td>
       <td></td>
-      <td style="font-weight:700; color:#ffffff;">${fitName(opp.mgr, 16.5)}</td>
-      <td style="color:#7dd3fc; font-weight:700; font-size:15.5px;">${opp.id}</td>
+      <td style="font-weight:700; color:#ffffff;">${fitName(opp.mgr, 20.5)}</td>
+      <td style="color:#7dd3fc; font-weight:700; font-size:18px;">${opp.id}</td>
     </tr>`;
   }).join("");
 
@@ -1516,34 +1518,34 @@ async function renderFrozenPoster() {
     const vs = subs8[i] || { id: "", mgr: "" };
     const os = oppSubsImported[i] || { id: "", mgr: "" };
     const bg = i % 2 === 0 ? "rgba(10,20,38,0.84)" : "rgba(15,32,56,0.84)";
-    return `<tr style="background:${bg}; height:35px;">
-      <td style="color:#93c5fd; font-weight:700; font-size:14.5px;">${vs.id}</td>
-      <td style="color:#f1f5f9; font-weight:600;">${fitName(vs.mgr, 15.5)}</td>
+    return `<tr style="background:${bg}; height:38px;">
+      <td style="color:#93c5fd; font-weight:700; font-size:17px;">${vs.id}</td>
+      <td style="color:#f1f5f9; font-weight:600;">${fitName(vs.mgr, 19)}</td>
       <td></td>
-      <td style="color:#64748b; font-weight:700;">—</td>
+      <td style="color:#64748b; font-weight:700; font-size:15px;">—</td>
       <td></td>
-      <td style="color:#f1f5f9; font-weight:600;">${fitName(os.mgr, 15.5)}</td>
-      <td style="color:#93c5fd; font-weight:700; font-size:14.5px;">${os.id}</td>
+      <td style="color:#f1f5f9; font-weight:600;">${fitName(os.mgr, 19)}</td>
+      <td style="color:#93c5fd; font-weight:700; font-size:17px;">${os.id}</td>
     </tr>`;
   }).join("");
 
   const tblBase = "width:100%; table-layout:fixed; border-collapse:collapse; background:transparent; border-radius:8px; overflow:hidden; margin:0;";
 
   stage.innerHTML = `
-  <div style="width:960px; height:1280px; ${bgStyle} padding:26px 34px 20px; display:flex; flex-direction:column; justify-content:space-between; color:#e2e8f0; font-family:Inter,Segoe UI,Arial,sans-serif;">
+  <div style="width:960px; height:1280px; ${bgStyle} padding:20px 30px 14px; display:flex; flex-direction:column; justify-content:space-between; color:#e2e8f0; font-family:Inter,Segoe UI,Arial,sans-serif;">
     <!-- HEADER -->
     <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-      <div style="width:210px; text-align:center;">
+      <div style="width:215px; text-align:center;">
         ${logoTag(posterAssets.homeLogo, "VN")}
-        <div style="font-family:Cinzel,serif; font-size:14.5px; font-weight:900; color:#e0f2fe; margin-top:4px; line-height:1.25; text-shadow:0 0 8px #0284c7;">${homeName}</div>
+        <div style="font-family:Cinzel,serif; font-size:16px; font-weight:900; color:#e0f2fe; margin-top:4px; line-height:1.2; text-shadow:0 0 8px #0284c7;">${homeName}</div>
       </div>
       <div style="text-align:center; flex:1;">
-        <div style="font-family:Cinzel,serif; font-size:22px; font-weight:700; letter-spacing:4px; color:#7dd3fc;">LINE-UP • GW${targetGw}</div>
-        <div style="font-family:Cinzel,serif; font-size:54px; font-weight:900; line-height:1.05; color:#f0f9ff; text-shadow:0 0 18px #38bdf8, 0 3px 0 #0c4a6e;">STARTING <span style="color:#38bdf8;">XI</span></div>
+        <div style="font-family:Cinzel,serif; font-size:24px; font-weight:700; letter-spacing:4px; color:#7dd3fc;">LINE-UP • GW${targetGw}</div>
+        <div style="font-family:Cinzel,serif; font-size:56px; font-weight:900; line-height:1.05; color:#f0f9ff; text-shadow:0 0 18px #38bdf8, 0 3px 0 #0c4a6e;">STARTING <span style="color:#38bdf8;">XI</span></div>
       </div>
-      <div style="width:210px; text-align:center;">
+      <div style="width:215px; text-align:center;">
         ${logoTag(posterAssets.awayLogo, "VS")}
-        <div style="font-family:Cinzel,serif; font-size:14.5px; font-weight:900; color:#e0f2fe; margin-top:4px; line-height:1.25; text-shadow:0 0 8px #0284c7;">${awayName}</div>
+        <div style="font-family:Cinzel,serif; font-size:16px; font-weight:900; color:#e0f2fe; margin-top:4px; line-height:1.2; text-shadow:0 0 8px #0284c7;">${awayName}</div>
       </div>
     </div>
 
@@ -1551,22 +1553,22 @@ async function renderFrozenPoster() {
     <table style="${tblBase} border:1.5px solid #38bdf8; box-shadow:0 0 16px rgba(56,189,248,0.28);">
       ${colgroupMgr}
       <tbody>
-        <tr style="height:36px;">
-          <td colspan="2" style="background:linear-gradient(90deg,#0c4a6e,#0369a1); font-weight:800; font-size:14.5px; color:#f0f9ff;">TEAM HOME — ${homeName}</td>
-          <td rowspan="3" style="background:rgba(15,23,42,0.92); font-family:Cinzel,serif; font-weight:900; font-size:24px; color:#38bdf8;">VS</td>
-          <td colspan="2" style="background:linear-gradient(90deg,#0369a1,#0c4a6e); font-weight:800; font-size:14.5px; color:#f0f9ff;">TEAM AWAY — ${awayName}</td>
+        <tr style="height:38px;">
+          <td colspan="2" style="background:linear-gradient(90deg,#0c4a6e,#0369a1); font-weight:800; font-size:16px; color:#f0f9ff; white-space:nowrap;">TEAM HOME — ${homeName}</td>
+          <td rowspan="3" style="background:rgba(15,23,42,0.92); font-family:Cinzel,serif; font-weight:900; font-size:26px; color:#38bdf8;">VS</td>
+          <td colspan="2" style="background:linear-gradient(90deg,#0369a1,#0c4a6e); font-weight:800; font-size:16px; color:#f0f9ff; white-space:nowrap;">TEAM AWAY — ${awayName}</td>
         </tr>
-        <tr style="background:rgba(2,132,199,0.48); color:#bae6fd; font-weight:700; font-size:14px; height:32px;">
+        <tr style="background:rgba(2,132,199,0.48); color:#bae6fd; font-weight:700; font-size:15.5px; height:34px;">
           <td>ID FPL</td>
           <td>Name Mgr</td>
           <td>Name Mgr</td>
           <td>ID FPL</td>
         </tr>
-        <tr style="background:rgba(8,25,46,0.90); font-weight:700; color:#ffffff; height:38px;">
-          <td style="color:#7dd3fc; font-size:15.5px;">${homeId}</td>
-          <td>${fitName(homeMgr, 16.5)}</td>
-          <td>${fitName(awayMgr, 16.5)}</td>
-          <td style="color:#7dd3fc; font-size:15.5px;">${awayId}</td>
+        <tr style="background:rgba(8,25,46,0.90); font-weight:700; color:#ffffff; height:42px;">
+          <td style="color:#7dd3fc; font-size:18px;">${homeId}</td>
+          <td>${fitName(homeMgr, 20.5)}</td>
+          <td>${fitName(awayMgr, 20.5)}</td>
+          <td style="color:#7dd3fc; font-size:18px;">${awayId}</td>
         </tr>
       </tbody>
     </table>
@@ -1575,7 +1577,7 @@ async function renderFrozenPoster() {
     <table style="${tblBase} border:1.5px solid #38bdf8; box-shadow:0 0 18px rgba(56,189,248,0.25);">
       ${colgroup7}
       <thead>
-        <tr style="background:linear-gradient(90deg,#075985,#0284c7,#075985); color:#f0f9ff; font-weight:800; font-size:14.5px; height:36px;">
+        <tr style="background:linear-gradient(90deg,#075985,#0284c7,#075985); color:#f0f9ff; font-weight:800; font-size:16px; height:38px;">
           <th>ID FPL</th>
           <th>Name Players</th>
           <th style="color:#fde047;">PTS</th>
@@ -1592,7 +1594,7 @@ async function renderFrozenPoster() {
     <table style="${tblBase} border:1.5px solid #0284c7;">
       ${colgroup7}
       <thead>
-        <tr style="background:linear-gradient(90deg,#1e3a8a,#0369a1,#1e3a8a); color:#e0f2fe; font-weight:800; font-size:14px; height:34px;">
+        <tr style="background:linear-gradient(90deg,#1e3a8a,#0369a1,#1e3a8a); color:#e0f2fe; font-weight:800; font-size:15.5px; height:36px;">
           <th>ID FPL</th>
           <th>Name Players Bench</th>
           <th style="color:#fde047;">PTS</th>
@@ -1608,7 +1610,7 @@ async function renderFrozenPoster() {
     <!-- FOOTER -->
     <div style="display:flex; align-items:center; justify-content:space-between; padding:2px 8px 0;">
       <div style="font-family:Cinzel,serif; font-size:28px; font-weight:900; color:#e0f2fe; text-shadow:0 0 10px #38bdf8;">énteka+ <span style="color:#38bdf8;">26/27</span></div>
-      <div style="font-family:Cinzel,serif; font-size:15.5px; font-weight:700; color:#93c5fd; letter-spacing:2px;">ÉNTEKA+ LIGA 2026/27</div>
+      <div style="font-family:Cinzel,serif; font-size:16.5px; font-weight:700; color:#93c5fd; letter-spacing:2px;">ÉNTEKA+ LIGA 2026/27</div>
       <div style="font-family:Cinzel,serif; font-size:28px; font-weight:900; color:#e0f2fe; text-shadow:0 0 10px #38bdf8;">énteka+ <span style="color:#38bdf8;">26/27</span></div>
     </div>
   </div>`;
@@ -1617,7 +1619,7 @@ async function renderFrozenPoster() {
   stage.querySelectorAll("th, td").forEach(cell => {
     cell.style.textAlign = "center";
     cell.style.verticalAlign = "middle";
-    cell.style.padding = "4px 6px";
+    cell.style.padding = "3px 5px";
     cell.style.border = "1px solid rgba(56,189,248,0.48)";
     cell.style.textShadow = "0 1px 2px rgba(0,0,0,0.85)";
     cell.style.overflow = "hidden";

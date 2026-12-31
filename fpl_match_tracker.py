@@ -267,10 +267,32 @@ def load_confirmed_subs(gw):
 
 
 def read_excel(filepath):
-    """Tự động nhận diện cả mẫu cũ (cột D/H, hàng 3–13) và mẫu BTC Template Score.xlsx (cột D/L, hàng 9–19 & 21–28)."""
-    wb = openpyxl.load_workbook(filepath, data_only=True)
-    ws = wb.active
+    """Tự động nhận diện cả mẫu cũ (cột D/H, hàng 3–13) và mẫu BTC Template Score.xlsx (cột D/L, hàng 3–5 Manager, 9–19 & 21–28)."""
+    filepath = Path(filepath)
+    if filepath.suffix.lower() == ".xls":
+        import xlrd
+        wb_xls = xlrd.open_workbook(str(filepath))
+        ws_xls = wb_xls.sheet_by_index(0)
+        max_row = ws_xls.nrows
+        def cell_val(r, c):
+            if r - 1 < ws_xls.nrows and c - 1 < ws_xls.ncols:
+                v = ws_xls.cell_value(r - 1, c - 1)
+                return None if v == "" else v
+            return None
+    else:
+        wb = openpyxl.load_workbook(filepath, data_only=True)
+        ws = wb.active
+        max_row = ws.max_row
+        def cell_val(r, c):
+            return ws.cell(r, c).value
+
     matches, vn_subs, opp_subs = [], [], []
+    match_meta = {
+        "home_team_name": "VIETNAM GOLDEN WARRIORS",
+        "away_team_name": "OPPONENT TEAM",
+        "vn_mgr": None,
+        "opp_mgr": None,
+    }
 
     def parse_id(val):
         if val is None:
@@ -280,46 +302,92 @@ def read_excel(filepath):
             s = s[:-2]
         return int(s) if s.isdigit() and int(s) > 0 else None
 
-    d8 = str(ws.cell(8, 4).value or "").strip().lower()
-    l8 = str(ws.cell(8, 12).value or "").strip().lower()
-    is_btc_template = ("id" in d8 and "id" in l8) or any(parse_id(ws.cell(r, 12).value) for r in range(9, 20))
+    d8 = str(cell_val(8, 4) or "").strip().lower()
+    l8 = str(cell_val(8, 12) or "").strip().lower()
+    is_btc_template = ("id" in d8 and "id" in l8) or any(parse_id(cell_val(r, 12)) for r in range(9, 20))
 
     if is_btc_template:
+        home_nm = str(cell_val(3, 5) or "").strip()
+        away_nm = str(cell_val(3, 11) or "").strip()
+        if home_nm:
+            match_meta["home_team_name"] = home_nm
+        if away_nm:
+            match_meta["away_team_name"] = away_nm
+
+        vn_mgr_id = parse_id(cell_val(5, 4))
+        opp_mgr_id = parse_id(cell_val(5, 12))
+        if vn_mgr_id:
+            match_meta["vn_mgr"] = {
+                "mgr": str(cell_val(5, 5) or "").strip(),
+                "team": str(cell_val(5, 6) or "").strip(),
+                "id": vn_mgr_id,
+            }
+        if opp_mgr_id:
+            match_meta["opp_mgr"] = {
+                "mgr": str(cell_val(5, 11) or "").strip(),
+                "team": str(cell_val(5, 10) or "").strip(),
+                "id": opp_mgr_id,
+            }
+
         no = 1
         for r in range(9, 20):
-            vn_id, opp_id = parse_id(ws.cell(r, 4).value), parse_id(ws.cell(r, 12).value)
+            vn_id, opp_id = parse_id(cell_val(r, 4)), parse_id(cell_val(r, 12))
             if vn_id and opp_id:
                 matches.append({
                     "no": no,
-                    "vn": {"mgr": str(ws.cell(r, 5).value or "").strip(), "team": str(ws.cell(r, 6).value or "").strip(), "id": vn_id},
-                    "opp": {"mgr": str(ws.cell(r, 11).value or "").strip(), "team": str(ws.cell(r, 10).value or "").strip(), "id": opp_id},
+                    "vn": {"mgr": str(cell_val(r, 5) or "").strip(), "team": str(cell_val(r, 6) or "").strip(), "id": vn_id},
+                    "opp": {"mgr": str(cell_val(r, 11) or "").strip(), "team": str(cell_val(r, 10) or "").strip(), "id": opp_id},
                 })
                 no += 1
-        for r in range(21, ws.max_row + 1):
-            if str(ws.cell(r, 6).value or "").strip().upper() in ("POINT", "SCORE", "FINAL SCORE", "GOALSCORER"):
+        for r in range(21, max_row + 1):
+            if str(cell_val(r, 6) or "").strip().upper() in ("POINT", "SCORE", "FINAL SCORE", "GOALSCORER"):
                 break
-            vn_id, opp_id = parse_id(ws.cell(r, 4).value), parse_id(ws.cell(r, 12).value)
+            vn_id, opp_id = parse_id(cell_val(r, 4)), parse_id(cell_val(r, 12))
             if vn_id:
-                vn_subs.append({"mgr": str(ws.cell(r, 5).value or "").strip(), "team": str(ws.cell(r, 6).value or "").strip(), "id": vn_id})
+                vn_subs.append({"mgr": str(cell_val(r, 5) or "").strip(), "team": str(cell_val(r, 6) or "").strip(), "id": vn_id})
             if opp_id:
-                opp_subs.append({"mgr": str(ws.cell(r, 11).value or "").strip(), "team": str(ws.cell(r, 10).value or "").strip(), "id": opp_id})
-        return matches, vn_subs, opp_subs
+                opp_subs.append({"mgr": str(cell_val(r, 11) or "").strip(), "team": str(cell_val(r, 10) or "").strip(), "id": opp_id})
+        return matches, vn_subs, opp_subs, match_meta
+
+    # Mẫu gọn matchups/ (cột D/H): Hàng 1 = Tên 2 đội (B1/F1), Hàng 2 = Manager (A2='M', D2/H2), Hàng 3-13 = 11 cặp, Hàng 15+ = Dự bị
+    home_nm_1 = str(cell_val(1, 2) or "").strip()
+    away_nm_1 = str(cell_val(1, 6) or "").strip()
+    if home_nm_1 and home_nm_1.lower() not in ("player", "name", "manager", "vn", "vietnam"):
+        match_meta["home_team_name"] = home_nm_1
+    if away_nm_1 and away_nm_1.lower() not in ("player", "name", "manager", "opp", "opponent"):
+        match_meta["away_team_name"] = away_nm_1
+
+    a2_lbl = str(cell_val(2, 1) or "").strip().lower()
+    vn_mgr_id_2, opp_mgr_id_2 = parse_id(cell_val(2, 4)), parse_id(cell_val(2, 8))
+    if a2_lbl in ("m", "mgr", "manager", "c", "cpt") or vn_mgr_id_2 or opp_mgr_id_2:
+        if vn_mgr_id_2:
+            match_meta["vn_mgr"] = {
+                "mgr": str(cell_val(2, 2) or "").strip(),
+                "team": str(cell_val(2, 3) or "").strip(),
+                "id": vn_mgr_id_2,
+            }
+        if opp_mgr_id_2:
+            match_meta["opp_mgr"] = {
+                "mgr": str(cell_val(2, 6) or "").strip(),
+                "team": str(cell_val(2, 7) or "").strip(),
+                "id": opp_mgr_id_2,
+            }
 
     for r in range(3, 14):
-        vn_id, opp_id = parse_id(ws.cell(r, 4).value), parse_id(ws.cell(r, 8).value)
+        vn_id, opp_id = parse_id(cell_val(r, 4)), parse_id(cell_val(r, 8))
         if vn_id and opp_id:
             matches.append({
-                "no": ws.cell(r, 1).value,
-                "vn": {"mgr": str(ws.cell(r, 2).value or "").strip(), "team": str(ws.cell(r, 3).value or "").strip(), "id": vn_id},
-                "opp": {"mgr": str(ws.cell(r, 6).value or "").strip(), "team": str(ws.cell(r, 7).value or "").strip(), "id": opp_id},
+                "no": cell_val(r, 1),
+                "vn": {"mgr": str(cell_val(r, 2) or "").strip(), "team": str(cell_val(r, 3) or "").strip(), "id": vn_id},
+                "opp": {"mgr": str(cell_val(r, 6) or "").strip(), "team": str(cell_val(r, 7) or "").strip(), "id": opp_id},
             })
-    for r in range(15, ws.max_row + 1):
-        vn_id, opp_id = parse_id(ws.cell(r, 4).value), parse_id(ws.cell(r, 8).value)
+    for r in range(15, max_row + 1):
+        vn_id, opp_id = parse_id(cell_val(r, 4)), parse_id(cell_val(r, 8))
         if vn_id:
-            vn_subs.append({"mgr": str(ws.cell(r, 2).value or "").strip(), "team": str(ws.cell(r, 3).value or "").strip(), "id": vn_id})
+            vn_subs.append({"mgr": str(cell_val(r, 2) or "").strip(), "team": str(cell_val(r, 3) or "").strip(), "id": vn_id})
         if opp_id:
-            opp_subs.append({"mgr": str(ws.cell(r, 6).value or "").strip(), "team": str(ws.cell(r, 7).value or "").strip(), "id": opp_id})
-    return matches, vn_subs, opp_subs
+            opp_subs.append({"mgr": str(cell_val(r, 6) or "").strip(), "team": str(cell_val(r, 7) or "").strip(), "id": opp_id})
+    return matches, vn_subs, opp_subs, match_meta
 
 
 def _norm_txt(s):
@@ -682,12 +750,13 @@ def fetch_team_picks(team_info, gw, is_starter=True):
             team_name = ""
 
     hist_current = []
-    try:
-        h_resp = requests.get(f"{FPL_BASE}/entry/{tid}/history/", headers=HEADERS, timeout=12)
-        if h_resp.status_code == 200:
-            hist_current = h_resp.json().get("current") or []
-    except Exception:
-        hist_current = []
+    if is_starter is not None:
+        try:
+            h_resp = requests.get(f"{FPL_BASE}/entry/{tid}/history/", headers=HEADERS, timeout=12)
+            if h_resp.status_code == 200:
+                hist_current = h_resp.json().get("current") or []
+        except Exception:
+            hist_current = []
 
     try:
         resp = requests.get(f"{FPL_BASE}/entry/{tid}/event/{gw}/picks/", headers=HEADERS, timeout=15)
@@ -695,7 +764,7 @@ def fetch_team_picks(team_info, gw, is_starter=True):
         if "picks" not in data:
             raise ValueError(data.get("detail", "Không có dữ liệu picks"))
     except Exception as e:
-        disc = eval_discipline(hist_current, gw, is_starter=is_starter, current_gw_cost=0)
+        disc = eval_discipline(hist_current, gw, is_starter=is_starter, current_gw_cost=0) if is_starter is not None else None
         return {
             **team_info, "team": team_name, "error": str(e),
             "hits": 0, "chip": "", "overall_static": 0, "eh_points": 0, "picks": [], "disc": disc,
@@ -703,7 +772,7 @@ def fetch_team_picks(team_info, gw, is_starter=True):
 
     eh = data.get("entry_history", {})
     hit_cost = eh.get("event_transfers_cost", 0) or 0
-    disc = eval_discipline(hist_current, gw, is_starter=is_starter, current_gw_cost=hit_cost)
+    disc = eval_discipline(hist_current, gw, is_starter=is_starter, current_gw_cost=hit_cost) if is_starter is not None else None
     picks_compact = [
         [p["element"], p["position"], 1 if p["is_captain"] else 0, 1 if p["is_vice_captain"] else 0]
         for p in data["picks"]
@@ -720,7 +789,7 @@ def fetch_team_picks(team_info, gw, is_starter=True):
     }
 
 
-def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, xpts_source, matches_raw, vn_subs_raw, opp_subs_raw, server_vn_subs, server_opp_subs, has_server_subs_file):
+def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, xpts_source, matches_raw, vn_subs_raw, opp_subs_raw, server_vn_subs, server_opp_subs, has_server_subs_file, match_meta=None):
     gw = gw_meta["gw"]
     vn_tz = timezone(timedelta(hours=7))
     updated_str = datetime.now(vn_tz).strftime("%H:%M %d/%m/%Y (GMT+7)")
@@ -753,6 +822,10 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
         "players": players_compact,
         "fixtures": fixtures_compact,
         "live": live_compact,
+        "home_team_name": (match_meta or {}).get("home_team_name") or "VIETNAM GOLDEN WARRIORS",
+        "away_team_name": (match_meta or {}).get("away_team_name") or "OPPONENT TEAM",
+        "vn_mgr": (match_meta or {}).get("vn_mgr"),
+        "opp_mgr": (match_meta or {}).get("opp_mgr"),
         "matches": matches_raw,
         "vn_subs": vn_subs_raw,
         "opp_subs": opp_subs_raw,
@@ -801,6 +874,15 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
   }}
   .confirm-banner.show {{ display: flex; }}
   .confirm-banner-text {{ font-size: 13px; color: #d1fae5; line-height: 1.5; }}
+  .mgr-duel-box {{
+    background: linear-gradient(90deg, #172554 0%, #1e1b4b 50%, #3b0764 100%);
+    border: 1px solid #6366f1; border-radius: 10px;
+    padding: 10px 14px; margin-bottom: 14px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }}
+  .mgr-side {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+  .mgr-pts-pill {{ font-size: 18px; font-weight: 800; color: #38bdf8; background: rgba(15,23,42,0.75); padding: 3px 10px; border-radius: 8px; border: 1px solid #334155; }}
+  .mgr-pts-pill.opp {{ color: #e9d5ff; }}
   .alert-box {{ background: #3b1219; border: 1px solid #ef4444; border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; }}
   .alert-title {{ font-weight: 700; color: #fca5a5; margin-bottom: 6px; font-size: 14px; }}
   .plan-box {{ background: #172554; border: 1px solid #3b82f6; border-radius: 10px; padding: 12px 16px; margin-bottom: 18px; }}
@@ -1074,6 +1156,7 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
 
   <!-- 1. TỔNG QUAN TỶ SỐ -->
   <div class="summary" id="summary"></div>
+  <div id="managerDuelBox" class="mgr-duel-box hidden"></div>
    <div id="editFinalBanner" style="display:none; background:#451a03; border:1px solid #f59e0b; color:#fde68a; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:12.5px;">
       ✏️ <b>Đang mở chế độ Sửa thay người sau Chung cuộc:</b> Chỉnh lại dự bị VN / Đối thủ ở cột cuối bảng rồi bấm <b>✅ Xác nhận thay dự bị</b> để lưu đè và cập nhật lại FINAL SCORE.
       </div>
@@ -1205,6 +1288,8 @@ let currentGwFinished = !!DATA.gw_finished;
 let computedMatches = [];
 let computedVnSubs = [];
 let computedOppSubs = [];
+let computedVnMgr = null;
+let computedOppMgr = null;
 let baseEvLive = 0;
 
 let serverEvents = [];
@@ -1453,6 +1538,8 @@ function recomputeAllTeams() {{
   }}));
   computedVnSubs = DATA.vn_subs.map(s => computeTeamLive(s, ctx, currentLive));
   computedOppSubs = DATA.opp_subs.map(s => computeTeamLive(s, ctx, currentLive));
+  computedVnMgr = DATA.vn_mgr ? computeTeamLive(DATA.vn_mgr, ctx, currentLive) : null;
+  computedOppMgr = DATA.opp_mgr ? computeTeamLive(DATA.opp_mgr, ctx, currentLive) : null;
 
   baseEvLive = computedMatches.reduce((acc, m) => acc + calcMatchProbs(m.vn, m.opp).ev, 0);
   return ctx;
@@ -2052,6 +2139,8 @@ async function captureSummaryImage() {{
         <div>
           <div style="font-size:18px; font-weight:800; color:#f8fafc;">FPL GW${{DATA.gw}} — TỔNG HỢP 11 CẶP ĐẤU VIETNAM TEAM</div>
           <div style="font-size:13px; color:#38bdf8; font-weight:700; margin-top:4px;">${{scoreLine}}</div>
+          ${{(st.vnGoalscorers && st.vnGoalscorers.length) || (st.oppGoalscorers && st.oppGoalscorers.length) ? `<div style="font-size:12px; color:#fde047; margin-top:3px;">⚽ Ghi bàn — VN: <b>${{fmtGoalscorers(st.vnGoalscorers)}}</b>${{(st.oppGoalscorers && st.oppGoalscorers.length) ? ` | ĐT: <b>${{fmtGoalscorers(st.oppGoalscorers)}}</b>` : ''}}</div>` : ''}}
+          ${{(computedVnMgr && computedOppMgr) ? `<div style="font-size:12px; color:#c7d2fe; margin-top:3px;">👔 Manager: ${{computedVnMgr.mgr}} (<b>${{computedVnMgr.net}}</b>) vs ${{computedOppMgr.mgr}} (<b>${{computedOppMgr.net}}</b>)</div>` : ''}}
           ${{subLines.length ? `<div style="font-size:12px; color:#6ee7b7; margin-top:3px;">${{subLines.join(' • ')}}</div>` : ''}}
         </div>
         <div style="text-align:right; font-size:12px; color:#94a3b8;">
@@ -2095,6 +2184,84 @@ async function captureSummaryImage() {{
   }}
 }}
 
+/* ================= TÍNH NGƯỜI GHI BÀN (GOALSCORER THEO LUẬT BTC) ================= */
+function computeGoalscorers(teamEntries, totalGoals) {{
+  // Luật BTC:
+  // 1. Sắp xếp 11 cầu thủ thi đấu chính thức theo điểm từ cao xuống thấp (hòa điểm ưu tiên hiệu số cao hơn).
+  // 2. Cầu thủ cao điểm nhất ghi 1 bàn cơ bản + cứ mỗi 20 điểm chênh lệch dương (+20, +40...) được thêm 1 bàn (VD: +31đ = 1+1 = 2 bàn; +40đ = 1+2 = 3 bàn).
+  // 3. Tiếp tục cho người kế tiếp đến khi chia hết tổng số bàn FINAL SCORE của đội (người cuối bị giới hạn bởi số bàn còn lại).
+  if (!totalGoals || totalGoals <= 0) return [];
+  const ranked = [...teamEntries].sort((a, b) => (b.pts - a.pts) || (b.gap - a.gap) || ((a.no || 0) - (b.no || 0)));
+  let rem = totalGoals;
+  const list = [];
+  for (const p of ranked) {{
+    if (rem <= 0) break;
+    const extra = Math.floor(Math.max(0, p.gap) / 20);
+    const goals = Math.min(rem, 1 + extra);
+    list.push({{ mgr: p.mgr, pts: p.pts, gap: p.gap, goals }});
+    rem -= goals;
+  }}
+  return list;
+}}
+
+function fmtGoalscorers(list) {{
+  if (!list || !list.length) return '-';
+  return list.map(s => s.goals > 1 ? `${{s.mgr}} (${{s.goals}})` : s.mgr).join(', ');
+}}
+
+function fmtGoalscorersDetail(list) {{
+  if (!list || !list.length) return '-';
+  return list.map(s => `${{s.mgr}}: ${{s.goals}} bàn [${{s.pts}}đ, ${{s.gap >= 0 ? '+' : ''}}${{s.gap}}]`).join(' | ');
+}}
+
+function renderManagerDuel(isFinalView) {{
+  const box = document.getElementById('managerDuelBox');
+  if (!box) return;
+  if (!computedVnMgr && !computedOppMgr) {{
+    box.classList.add('hidden');
+    return;
+  }}
+  box.classList.remove('hidden');
+  const vm = computedVnMgr;
+  const om = computedOppMgr;
+  const delta = (vm && om) ? (vm.net - om.net) : 0;
+  let badgeHtml = '';
+  if (vm && om) {{
+    if (delta > 0) {{
+      badgeHtml = isFinalView
+        ? `<span class="res-pill res-win">🏆 VN Manager THẮNG (+${{delta}}đ • Nhận điểm thưởng)</span>`
+        : `<span class="res-pill res-win">🔥 VN Manager đang dẫn (+${{delta}}đ)</span>`;
+    }} else if (delta < 0) {{
+      badgeHtml = isFinalView
+        ? `<span class="res-pill res-lose">❌ ĐT Manager thắng (+${{-delta}}đ • VN 0đ, không bị trừ)</span>`
+        : `<span class="res-pill res-lose">⬇️ ĐT Manager đang dẫn (+${{-delta}}đ)</span>`;
+    }} else {{
+      badgeHtml = `<span class="res-pill res-draw">🤝 Hòa nhau (0đ thưởng)</span>`;
+    }}
+  }}
+  const vmTxt = vm
+    ? `<div><b>${{vm.mgr}}</b> <span class="rem">(${{vm.team || vm.id}})</span>${{vm.chip ? `<span class="chip">${{vm.chip}}</span>` : ''}}<div class="rem">${{isFinalView ? `C: ${{vm.cap || '—'}}` : `C: ${{vm.cap || '—'}} • Còn: ${{fmtRemCount(vm.remaining)}} • Dự kiến: <b>${{vm.proj_net.toFixed(1)}}</b>`}}</div></div><div class="mgr-pts-pill">${{vm.net}}${{vm.hits ? `<span class="hits">(-${{vm.hits}})</span>` : ''}}</div>`
+    : `<span class="rem">Chưa nhập Manager VN</span>`;
+  const omTxt = om
+    ? `<div class="mgr-pts-pill opp">${{om.net}}${{om.hits ? `<span class="hits">(-${{om.hits}})</span>` : ''}}</div><div style="text-align:right;"><b>${{om.mgr}}</b> <span class="rem">(${{om.team || om.id}})</span>${{om.chip ? `<span class="chip">${{om.chip}}</span>` : ''}}<div class="rem">${{isFinalView ? `C: ${{om.cap || '—'}}` : `Dự kiến: <b>${{om.proj_net.toFixed(1)}}</b> • Còn: ${{fmtRemCount(om.remaining)}}`}}</div></div>`
+    : `<span class="rem">Chưa nhập Manager ĐT</span>`;
+
+  box.innerHTML = `
+    <div style="width:100%; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; border-bottom:1px solid rgba(99,102,241,0.35); padding-bottom:6px;">
+      <div style="font-size:12.5px; font-weight:700; color:#c7d2fe;">👔 ĐỐI ĐẦU MANAGER — ${{DATA.home_team_name}} vs ${{DATA.away_team_name}} <span class="rem" style="font-weight:400;">(Chỉ tính điểm thưởng đấu giá nếu thắng, thua không trừ • Không tính vào tỷ số trận)</span></div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        ${{badgeHtml}}
+        ${{(vm && om) ? `<button class="btn btn-view" style="margin-top:0;" onclick="openRivalsModal('mgr', event)">🔍 Soi Manager</button>` : ''}}
+      </div>
+    </div>
+    <div style="width:100%; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <div class="mgr-side">${{vmTxt}}</div>
+      <div style="font-weight:800; color:#818cf8; font-size:13px;">VS</div>
+      <div class="mgr-side">${{omTxt}}</div>
+    </div>
+  `;
+}}
+
 function exportResultExcel() {{
   if (typeof XLSX === 'undefined') {{
     alert('Thư viện xuất Excel (XLSX) chưa tải xong. Vui lòng đợi 2 giây hoặc bấm Ctrl+F5 rồi thử lại.');
@@ -2109,14 +2276,14 @@ function exportResultExcel() {{
   const activeVnIds = new Set(pairs.map(p => p.vn.id));
   const activeOppIds = new Set(pairs.map(p => p.opp.id));
 
-  // Tập hợp dự bị: dự bị chưa vào sân (đã tính điểm Live/Chung cuộc) + người đá chính bị thay ra
+  // Tập hợp dự bị: dự bị chưa vào sân + người đá chính bị thay ra (kèm nhãn thay người)
   const vnBenchAll = [
-    ...(computedVnSubs || []).filter(s => !activeVnIds.has(s.id)),
-    ...pairs.filter(p => p.subbedVn).map(p => p.subbedVn)
+    ...(computedVnSubs || []).filter(s => !activeVnIds.has(s.id)).map(s => ({{ ...s, subOutNote: '' }})),
+    ...pairs.filter(p => p.subbedVn).map(p => ({{ ...p.subbedVn, subOutNote: `Sub OUT #${{p.no}} → ${{p.vn.mgr}}` }}))
   ];
   const oppBenchAll = [
-    ...(computedOppSubs || []).filter(s => !activeOppIds.has(s.id)),
-    ...pairs.filter(p => p.subbedOpp).map(p => p.subbedOpp)
+    ...(computedOppSubs || []).filter(s => !activeOppIds.has(s.id)).map(s => ({{ ...s, subOutNote: '' }})),
+    ...pairs.filter(p => p.subbedOpp).map(p => ({{ ...p.subbedOpp, subOutNote: `Sub OUT #${{p.no}} → ${{p.opp.mgr}}` }}))
   ];
 
   const getBenchPts = s => {{
@@ -2124,18 +2291,50 @@ function exportResultExcel() {{
     return (s.net != null) ? Number(s.net) : 0;
   }};
 
-  const aoa = Array.from({{ length: 33 }}, () => new Array(15).fill(''));
+  // 37 hàng x 16 cột (A1:O33 chuẩn 100% mẫu BTC; Cột P & Hàng 35–37 ghi chú đối chiếu thay người / Manager / Goalscorer)
+  const aoa = Array.from({{ length: 37 }}, () => new Array(16).fill(''));
+
+  // Hàng 3–5: Tên đội & Manager 2 bên (không ảnh hưởng kết quả 11 cặp, chỉ tính thưởng nếu thắng)
+  aoa[2][4] = DATA.home_team_name || 'VIETNAM GOLDEN WARRIORS';
+  aoa[2][10] = DATA.away_team_name || 'OPPONENT TEAM';
+
+  aoa[3][1] = 'Win'; aoa[3][2] = 'Gap (+)';
+  aoa[3][3] = 'FPL ID'; aoa[3][4] = 'Manager'; aoa[3][5] = 'Squad Name'; aoa[3][6] = 'PTS';
+  aoa[3][7] = 'VS';
+  aoa[3][8] = 'PTS'; aoa[3][9] = 'Squad Name'; aoa[3][10] = 'Manager'; aoa[3][11] = 'FPL ID';
+  aoa[3][12] = 'Gap (+)'; aoa[3][13] = 'Win';
+
+  const vm = computedVnMgr;
+  const om = computedOppMgr;
+  aoa[4][1] = {{ f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5),G5>I5),1,0)' }};
+  aoa[4][2] = {{ f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5),G5>I5),G5-I5,0)' }};
+  aoa[4][3] = vm ? vm.id : '';
+  aoa[4][4] = vm ? vm.mgr : '';
+  aoa[4][5] = vm ? (vm.team || '') : '';
+  aoa[4][6] = vm ? Number(vm.net || 0) : '';
+  aoa[4][7] = 'VS';
+  aoa[4][8] = om ? Number(om.net || 0) : '';
+  aoa[4][9] = om ? (om.team || '') : '';
+  aoa[4][10] = om ? om.mgr : '';
+  aoa[4][11] = om ? om.id : '';
+  aoa[4][12] = {{ f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5),I5>G5),I5-G5,0)' }};
+  aoa[4][13] = {{ f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5),I5>G5),1,0)' }};
+  if (vm && om) {{
+    aoa[4][15] = vm.net > om.net
+      ? `VN Manager thắng (+${{vm.net - om.net}}đ thưởng)`
+      : (om.net > vm.net ? `ĐT Manager thắng (+${{om.net - vm.net}}đ thưởng • VN không bị trừ)` : 'Manager hòa (0đ thưởng)');
+  }}
 
   // Hàng 7 (index 6): Đếm số cặp cách biệt >24 điểm & Tiêu đề STARTING XI
   aoa[6][0] = {{ f: 'COUNTIF(A9:A19,"Goal")' }};
   aoa[6][6] = 'STARTING XI';
   aoa[6][14] = {{ f: 'COUNTIF(O9:O19,"Goal")' }};
 
-  // Hàng 8 (index 7): Header chuẩn BTC
-  aoa[7] = ['Goal', 'Win', 'Gap', 'ID FPL', 'Player', 'Squad Name', 'Point', 'VS', 'Point', 'Squad Name', 'Player', 'ID FPL', 'Gap', 'Win', 'Goal'];
+  // Hàng 8 (index 7): Header chuẩn BTC (+ cột P ghi chú thay người)
+  aoa[7] = ['Goal', 'Win', 'Gap', 'ID FPL', 'Player', 'Squad Name', 'Point', 'VS', 'Point', 'Squad Name', 'Player', 'ID FPL', 'Gap', 'Win', 'Goal', 'Ghi chú thay người'];
 
-  const vnGoalScorers = [];
-  const oppGoalScorers = [];
+  const vnSubLogs = [];
+  const oppSubLogs = [];
 
   // Hàng 9..19 (index 8..18): 11 cặp đấu chính thức kèm điểm thực tế
   for (let i = 0; i < 11; i++) {{
@@ -2143,8 +2342,15 @@ function exportResultExcel() {{
     const p = pairs[i];
     const vnPts = p ? Number(p.vn.net || 0) : '';
     const oppPts = p ? Number(p.opp.net || 0) : '';
-    if (p && (vnPts - oppPts) > 24) vnGoalScorers.push(`${{p.vn.mgr}} (+${{vnPts - oppPts}})`);
-    if (p && (oppPts - vnPts) > 24) oppGoalScorers.push(`${{p.opp.mgr}} (+${{oppPts - vnPts}})`);
+    const rowNotes = [];
+    if (p && p.subbedVn) {{
+      rowNotes.push(`VN Sub IN (thay ${{p.subbedVn.mgr}} [${{p.subbedVn.net}}đ])`);
+      vnSubLogs.push(`#${{p.no}}: ${{p.subbedVn.mgr}} (${{p.subbedVn.net}}đ) → ${{p.vn.mgr}} (${{vnPts}}đ)`);
+    }}
+    if (p && p.subbedOpp) {{
+      rowNotes.push(`ĐT Sub IN (thay ${{p.subbedOpp.mgr}} [${{p.subbedOpp.net}}đ])`);
+      oppSubLogs.push(`#${{p.no}}: ${{p.subbedOpp.mgr}} (${{p.subbedOpp.net}}đ) → ${{p.opp.mgr}} (${{oppPts}}đ)`);
+    }}
 
     aoa[r - 1] = [
       {{ f: `IF(C${{r}}>24,"Goal","-")` }},
@@ -2161,18 +2367,20 @@ function exportResultExcel() {{
       p ? p.opp.id : '',
       {{ f: `I${{r}}-G${{r}}` }},
       {{ f: `IF(G${{r}}<I${{r}},1,0)` }},
-      {{ f: `IF(M${{r}}>24,"Goal","-")` }}
+      {{ f: `IF(M${{r}}>24,"Goal","-")` }},
+      rowNotes.join(' | ')
     ];
   }}
 
   // Hàng 20 (index 19): BENCH PLAYER
   aoa[19][6] = 'BENCH PLAYER';
 
-  // Hàng 21..28 (index 20..27): Tối đa 8 dự bị mỗi bên kèm điểm
+  // Hàng 21..28 (index 20..27): Tối đa 8 dự bị mỗi bên kèm điểm & ghi chú nếu bị thay ra từ đội hình chính
   for (let i = 0; i < 8; i++) {{
     const r = 21 + i;
     const vs = vnBenchAll[i];
     const os = oppBenchAll[i];
+    aoa[r - 1][2] = (vs && vs.subOutNote) ? vs.subOutNote : '';
     aoa[r - 1][3] = vs ? vs.id : '';
     aoa[r - 1][4] = vs ? vs.mgr : '';
     aoa[r - 1][5] = vs ? (vs.team || '') : '';
@@ -2181,13 +2389,31 @@ function exportResultExcel() {{
     aoa[r - 1][9] = os ? (os.team || '') : '';
     aoa[r - 1][10] = os ? os.mgr : '';
     aoa[r - 1][11] = os ? os.id : '';
+    aoa[r - 1][12] = (os && os.subOutNote) ? os.subOutNote : '';
   }}
 
-  // Hàng 30..33 (index 29..32): Công thức tổng kết mới của BTC
+  // Tính Goalscorer theo đúng luật BTC (Điểm cao nhất → 1 bàn + mỗi 20đ chênh lệch thêm 1 bàn, dừng khi đủ FINAL SCORE)
+  const vnScorers = lastRenderState.vnGoalscorers || [];
+  const oppScorers = lastRenderState.oppGoalscorers || [];
+
+  // Hàng 30..33 (index 29..32): Công thức tổng kết chuẩn BTC
   aoa[29][5] = 'POINT';       aoa[29][6] = {{ f: 'SUM(B9:B19)' }};                 aoa[29][8] = {{ f: 'SUM(N9:N19)' }};
   aoa[30][5] = 'SCORE';       aoa[30][6] = {{ f: 'IF(G30>I30,G30-I30,0)' }};       aoa[30][8] = {{ f: 'IF(G30<I30,I30-G30,0)' }};
-  aoa[31][5] = 'FINAL SCORE';  aoa[31][6] = {{ f: 'G31+IF(G30>I30,O7,IF(G30<I30,A7,A7+O7))' }};  aoa[31][8] = {{ f: 'I31+IF(G30>I30,O7,IF(G30<I30,A7,A7+O7))' }};
-  aoa[32][5] = 'Goalscorer';  aoa[32][6] = vnGoalScorers.join(', ') || '-';        aoa[32][8] = oppGoalScorers.join(', ') || '-';
+  aoa[31][5] = 'FINAL SCORE'; aoa[31][6] = {{ f: 'G31+IF(G30>I30,O7,IF(G30<I30,A7,A7+O7))' }};  aoa[31][8] = {{ f: 'I31+IF(G30>I30,O7,IF(G30<I30,A7,A7+O7))' }};
+  aoa[32][5] = 'Goalscorer';  aoa[32][6] = fmtGoalscorers(vnScorers);              aoa[32][8] = fmtGoalscorers(oppScorers);
+
+  // Hàng 35..37 (index 34..36): Bảng ghi chú đối chiếu (nằm ngoài vùng công thức BTC A1:O33)
+  aoa[34][5] = 'SUBSTITUTIONS';
+  aoa[34][6] = vnSubLogs.length ? vnSubLogs.join(' ; ') : 'Không thay người';
+  aoa[34][8] = oppSubLogs.length ? oppSubLogs.join(' ; ') : 'Không thay người';
+
+  aoa[35][5] = 'MANAGER BONUS';
+  aoa[35][6] = {{ f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5)),IF(G5>I5,"THẮNG (+"&(G5-I5)&"đ thưởng)",IF(G5<I5,"THUA (0đ - Không trừ)","HÒA (0đ)")),"-")' }};
+  aoa[35][8] = {{ f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5)),IF(I5>G5,"THẮNG (+"&(I5-G5)&"đ thưởng)",IF(I5<G5,"THUA (0đ - Không trừ)","HÒA (0đ)")),"-")' }};
+
+  aoa[36][5] = 'GOALSCORER DETAIL';
+  aoa[36][6] = fmtGoalscorersDetail(vnScorers);
+  aoa[36][8] = fmtGoalscorersDetail(oppScorers);
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!merges'] = [
@@ -2195,9 +2421,9 @@ function exportResultExcel() {{
     {{ s: {{ r: 19, c: 6 }}, e: {{ r: 19, c: 8 }} }}
   ];
   ws['!cols'] = [
-    {{ wch: 7 }}, {{ wch: 5 }}, {{ wch: 6 }}, {{ wch: 10 }}, {{ wch: 22 }}, {{ wch: 22 }},
-    {{ wch: 7 }}, {{ wch: 5 }}, {{ wch: 7 }}, {{ wch: 22 }}, {{ wch: 22 }}, {{ wch: 10 }},
-    {{ wch: 6 }}, {{ wch: 5 }}, {{ wch: 7 }}
+    {{ wch: 7 }}, {{ wch: 6 }}, {{ wch: 18 }}, {{ wch: 10 }}, {{ wch: 22 }}, {{ wch: 22 }},
+    {{ wch: 10 }}, {{ wch: 5 }}, {{ wch: 10 }}, {{ wch: 22 }}, {{ wch: 22 }}, {{ wch: 10 }},
+    {{ wch: 18 }}, {{ wch: 6 }}, {{ wch: 7 }}, {{ wch: 34 }}
   ];
 
   const wb = XLSX.utils.book_new();
@@ -2602,9 +2828,11 @@ function renderCapBox(cap, label, isRival) {{
 }}
 
 function buildRivalsCardHtml(matchIdx) {{
-  const m = computedMatches[matchIdx];
-  const chosenVnId = vnSubChoices[matchIdx];
-  const chosenOppId = oppSubChoices[matchIdx];
+  const isMgrDuel = (matchIdx === 'mgr');
+  const m = isMgrDuel ? {{ no: 'MANAGER', vn: computedVnMgr, opp: computedOppMgr }} : computedMatches[matchIdx];
+  if (!m || !m.vn || !m.opp) return '';
+  const chosenVnId = isMgrDuel ? null : vnSubChoices[matchIdx];
+  const chosenOppId = isMgrDuel ? null : oppSubChoices[matchIdx];
   const vn = chosenVnId ? computedVnSubs.find(s => s.id === Number(chosenVnId)) : m.vn;
   const opp = chosenOppId ? computedOppSubs.find(s => s.id === Number(chosenOppId)) : m.opp;
   const pr = calcMatchProbs(vn, opp);
@@ -2639,7 +2867,7 @@ function buildRivalsCardHtml(matchIdx) {{
 
   return `
     <div class="rv-topbar">
-      <div class="rv-topbar-hint"><b>Cặp #${{m.no}}</b> ${{tags.length ? '• ' + tags.join(' • ') : ''}} ${{topMeta}}</div>
+      <div class="rv-topbar-hint"><b>${{isMgrDuel ? '👔 Đối đầu Manager (Thưởng đấu giá)' : 'Cặp #' + m.no}}</b> ${{tags.length ? '• ' + tags.join(' • ') : ''}} ${{topMeta}}</div>
       <button class="rv-close-btn" onclick="closeRivalsModal()">✕ Đóng</button>
     </div>
     <div class="rv-head-grid">
@@ -3121,12 +3349,21 @@ function renderAll() {{
     const expTotalGoals = expVnGoals + expOppGoals;
     const expVnFinal = (expDiffWins > 0 ? expDiffWins : 0) + expTotalGoals;
     const expOppFinal = (expDiffWins < 0 ? -expDiffWins : 0) + expTotalGoals;
+    const vnGoalscorers = computeGoalscorers(
+      exportPairs.map(p => ({{ no: p.no, mgr: p.vn.mgr, pts: p.vn.net, gap: p.vn.net - p.opp.net }})),
+      liveVnFinal
+    );
+    const oppGoalscorers = computeGoalscorers(
+      exportPairs.map(p => ({{ no: p.no, mgr: p.opp.mgr, pts: p.opp.net, gap: p.opp.net - p.vn.net }})),
+      liveOppFinal
+    );
 
     lastRenderState = {{
     liveW, liveD, liveL, liveVnScore, liveOppScore, liveVnGoals, liveOppGoals, totalBonusGoals,
     liveVnFinal, liveOppFinal, expVnFinal, expOppFinal, expTotalGoals, totalEv, vnTotalPts, oppTotalPts, ambush,
-    exportPairs
+    exportPairs, vnGoalscorers, oppGoalscorers
     }};
+    renderManagerDuel(isFinalView);
 
   if (rvPinned && rvCurrentIdx !== null) {{
     document.getElementById('rvPopover').innerHTML = buildRivalsCardHtml(rvCurrentIdx);
@@ -3141,6 +3378,7 @@ function renderAll() {{
         <div class="card-title">FINAL SCORE Chung cuộc (GW${{DATA.gw}})</div>
         <div class="score-big" style="color:${{outcomeColor}}">VN ${{liveVnFinal}} – ${{liveOppFinal}} ĐThủ</div>
         <div class="score-sub"><b>${{outcomeText}}</b> • Hiệu số cặp: ${{liveVnScore}}–${{liveOppScore}} • Cách biệt ≥25đ: +${{totalBonusGoals}} (VN:${{liveVnGoals}}, ĐT:${{liveOppGoals}}) • Cặp: ${{liveW}}W-${{liveD}}D-${{liveL}}L</div>
+        <div class="score-sub" style="color:#fde047; margin-top:4px;">⚽ Ghi bàn — VN: <b>${{fmtGoalscorers(vnGoalscorers)}}</b>${{oppGoalscorers.length ? ` | ĐT: <b>${{fmtGoalscorers(oppGoalscorers)}}</b>` : ''}}</div>
       </div>
       <div class="card">
         <div class="card-title">Tổng điểm 11 cặp</div>
@@ -3168,6 +3406,7 @@ function renderAll() {{
         <div class="card-title">FINAL SCORE hiện tại (BTC)</div>
         <div class="score-big">VN ${{liveVnFinal}} – ${{liveOppFinal}} ĐThủ</div>
         <div class="score-sub">Hiệu số cặp: ${{liveVnScore}}–${{liveOppScore}} • Cách biệt ≥25đ: +${{totalBonusGoals}} (VN:${{liveVnGoals}}, ĐT:${{liveOppGoals}}) • Cặp: ${{liveW}}–${{liveL}} (Hòa ${{liveD}})</div>
+        ${{(vnGoalscorers.length || oppGoalscorers.length) ? `<div class="score-sub" style="color:#fde047; margin-top:4px;">⚽ Ghi bàn tạm tính — VN: <b>${{fmtGoalscorers(vnGoalscorers)}}</b>${{oppGoalscorers.length ? ` | ĐT: <b>${{fmtGoalscorers(oppGoalscorers)}}</b>` : ''}}</div>` : ''}}
       </div>
       <div class="card">
         <div class="card-title">FINAL SCORE Kỳ vọng (xPts)</div>
@@ -3384,29 +3623,39 @@ def main():
         force_refresh_solio=force_solio,
     )
     gw = gw_meta["gw"]
-    matches, vn_subs, opp_subs = read_excel(excel_path)
+    matches, vn_subs, opp_subs, match_meta = read_excel(excel_path)
     server_vn_subs, server_opp_subs, has_server_subs_file, subs_path = load_confirmed_subs(gw)
 
     all_jobs = (
-        [(m["vn"], True) for m in matches]
-        + [(m["opp"], True) for m in matches]
-        + [(s, False) for s in vn_subs]
-        + [(s, False) for s in opp_subs]
+        [("vn", m["vn"], True) for m in matches]
+        + [("opp", m["opp"], True) for m in matches]
+        + [("vn_sub", s, False) for s in vn_subs]
+        + [("opp_sub", s, False) for s in opp_subs]
     )
-    print(f"File: {excel_path.name} | GW{gw} | {len(all_jobs)} đội | xPts: {xpts_source} | Worker: {WORKER_URL}")
+    if match_meta.get("vn_mgr"):
+        all_jobs.append(("vn_mgr", match_meta["vn_mgr"], None))
+    if match_meta.get("opp_mgr"):
+        all_jobs.append(("opp_mgr", match_meta["opp_mgr"], None))
+
+    print(f"File: {excel_path.name} | GW{gw} | {len(all_jobs)} đội (gồm Manager nếu có) | xPts: {xpts_source} | Worker: {WORKER_URL}")
 
     with ThreadPoolExecutor(max_workers=12) as ex:
-        results = list(ex.map(lambda job: fetch_team_picks(job[0], gw, is_starter=job[1]), all_jobs))
+        results = list(ex.map(lambda job: (job[0], fetch_team_picks(job[1], gw, is_starter=job[2])), all_jobs))
 
-    by_id = {r["id"]: r for r in results}
-    matches_raw = [{"no": m["no"], "vn": by_id[m["vn"]["id"]], "opp": by_id[m["opp"]["id"]]} for m in matches]
-    vn_subs_raw = [by_id[s["id"]] for s in vn_subs]
-    opp_subs_raw = [by_id[s["id"]] for s in opp_subs]
+    by_role_id = {(role, r["id"]): r for role, r in results}
+    matches_raw = [{"no": m["no"], "vn": by_role_id[("vn", m["vn"]["id"])], "opp": by_role_id[("opp", m["opp"]["id"])]} for m in matches]
+    vn_subs_raw = [by_role_id[("vn_sub", s["id"])] for s in vn_subs]
+    opp_subs_raw = [by_role_id[("opp_sub", s["id"])] for s in opp_subs]
+    if match_meta.get("vn_mgr"):
+        match_meta["vn_mgr"] = by_role_id[("vn_mgr", match_meta["vn_mgr"]["id"])]
+    if match_meta.get("opp_mgr"):
+        match_meta["opp_mgr"] = by_role_id[("opp_mgr", match_meta["opp_mgr"]["id"])]
 
     out_path = build_html(
         gw_meta, clubs, players_compact, fixtures_compact, live_compact,
         xpts_source, matches_raw, vn_subs_raw, opp_subs_raw,
         server_vn_subs, server_opp_subs, has_server_subs_file,
+        match_meta=match_meta,
     )
     print(f"Xong! Đã xuất: {out_path}")
     if not no_browser:

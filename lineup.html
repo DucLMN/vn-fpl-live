@@ -108,6 +108,30 @@
     Ước tính sức mạnh vòng tới dựa trên đội hình mới nhất (GW trước) áp vào lịch đấu &amp; xPts Solio Analytics, tự động chọn 11 cầu thủ mạnh nhất + Captain, sau đó chạy thuật toán tối ưu toàn cục (Điền Kỵ đua ngựa) để gán 11/19 HLV VN đối đầu 11 vị trí cố định của đối thủ.
   </div>
 
+  <!-- THÔNG TIN ĐỘI & MANAGER 2 BÊN (XUẤT EXCEL HÀNG 3–5 & POSTER) -->
+  <div class="panel" style="margin-bottom:14px; border-color:#4f46e5;">
+    <div class="panel-head" style="margin-bottom:8px;">
+      <div class="panel-title">👔 Thông tin Đội &amp; Manager 2 bên <span class="hint" style="font-weight:400;">(Tự đưa vào Hàng 3–5 file Excel &amp; Poster • Tính điểm thưởng đấu giá riêng, không ảnh hưởng tỷ số trận)</span></div>
+      <button class="btn btn-gray btn-sm" onclick="saveMgrConfig()">💾 Lưu Manager VN</button>
+    </div>
+    <div class="grid2" style="margin-bottom:0; gap:10px;">
+      <div class="row-flex">
+        <span class="badge b-start" style="margin-left:0;">VN</span>
+        <input type="text" id="homeTeamInput" value="VIETNAM GOLDEN WARRIORS" placeholder="Tên đội VN" style="width:205px;" oninput="syncMgrInputs('main')">
+        <input type="text" id="homeMgrInput" value="Lê Ngọc Minh Đức" placeholder="Tên Manager VN" style="width:145px;" oninput="syncMgrInputs('main')">
+        <input type="text" id="homeSquadInput" value="[VFPL] DARK" placeholder="Squad Name VN" style="width:125px;">
+        <input type="text" id="homeMgrIdInput" value="5772" placeholder="FPL ID" style="width:76px;" oninput="syncMgrInputs('main')">
+      </div>
+      <div class="row-flex">
+        <span class="badge" style="margin-left:0; background:#9333ea; color:#fff;">ĐT</span>
+        <input type="text" id="awayTeamInput" value="OPPONENT TEAM" placeholder="Tên đội Đối thủ" style="width:190px;" oninput="syncMgrInputs('main')">
+        <input type="text" id="awayMgrInput" value="" placeholder="Tên Manager ĐT" style="width:145px;" oninput="syncMgrInputs('main')">
+        <input type="text" id="awaySquadInput" value="" placeholder="Squad Name ĐT" style="width:125px;">
+        <input type="text" id="awayMgrIdInput" value="" placeholder="FPL ID" style="width:76px;" oninput="syncMgrInputs('main')">
+      </div>
+    </div>
+  </div>
+
   <!-- KHỐI NHẬP LIỆU 2 BÊN -->
   <div class="grid2">
     <div class="panel">
@@ -252,12 +276,12 @@
         <button class="btn btn-gray btn-sm" onclick="document.getElementById('posterModal').classList.add('hidden')">✕ Đóng</button>
       </div>
       <div class="row-flex" style="margin-bottom:10px;">
-        <input type="text" id="pHomeName" value="VIETNAM GOLDEN WARRIORS" placeholder="Tên đội VN" style="width:210px;">
-        <input type="text" id="pHomeMgr" value="Lê Ngọc Minh Đức" placeholder="Đội trưởng VN" style="width:155px;">
-        <input type="text" id="pHomeId" value="5772" placeholder="ID Mgr VN" style="width:82px;">
-        <input type="text" id="pAwayName" value="OPPONENT TEAM" placeholder="Tên đội Đối thủ" style="width:190px;">
-        <input type="text" id="pAwayMgr" value="" placeholder="Đội trưởng ĐT" style="width:140px;">
-        <input type="text" id="pAwayId" value="" placeholder="ID Mgr ĐT" style="width:82px;">
+        <input type="text" id="pHomeName" value="VIETNAM GOLDEN WARRIORS" placeholder="Tên đội VN" style="width:210px;" oninput="syncMgrInputs('poster')">
+        <input type="text" id="pHomeMgr" value="Lê Ngọc Minh Đức" placeholder="Đội trưởng VN" style="width:155px;" oninput="syncMgrInputs('poster')">
+        <input type="text" id="pHomeId" value="5772" placeholder="ID Mgr VN" style="width:82px;" oninput="syncMgrInputs('poster')">
+        <input type="text" id="pAwayName" value="OPPONENT TEAM" placeholder="Tên đội Đối thủ" style="width:190px;" oninput="syncMgrInputs('poster')">
+        <input type="text" id="pAwayMgr" value="" placeholder="Đội trưởng ĐT" style="width:140px;" oninput="syncMgrInputs('poster')">
+        <input type="text" id="pAwayId" value="" placeholder="ID Mgr ĐT" style="width:82px;" oninput="syncMgrInputs('poster')">
       </div>
       <div style="margin-bottom:10px;">
         <div class="hint" style="margin-bottom:4px;">
@@ -298,6 +322,38 @@ let oppSubsDisc = [];
 const STORAGE_HIT_START = "fpl_hit_start_gw_v2";
 const STORAGE_HIT_APPLY = "fpl_hit_apply_gw_v2";
 
+const STORAGE_VN_MGR = "fpl_vn_manager_cfg_v1";
+
+function syncMgrInputs(from = "main") {
+  const pairs = [
+    ["homeTeamInput", "pHomeName"],
+    ["homeMgrInput", "pHomeMgr"],
+    ["homeMgrIdInput", "pHomeId"],
+    ["awayTeamInput", "pAwayName"],
+    ["awayMgrInput", "pAwayMgr"],
+    ["awayMgrIdInput", "pAwayId"],
+  ];
+  pairs.forEach(([mId, pId]) => {
+    const mEl = document.getElementById(mId);
+    const pEl = document.getElementById(pId);
+    if (!mEl || !pEl) return;
+    if (from === "main") pEl.value = mEl.value;
+    else mEl.value = pEl.value;
+  });
+}
+
+function saveMgrConfig() {
+  const cfg = {
+    team: (document.getElementById("homeTeamInput")?.value || "").trim(),
+    mgr: (document.getElementById("homeMgrInput")?.value || "").trim(),
+    squad: (document.getElementById("homeSquadInput")?.value || "").trim(),
+    id: (document.getElementById("homeMgrIdInput")?.value || "").trim(),
+  };
+  try { localStorage.setItem(STORAGE_VN_MGR, JSON.stringify(cfg)); } catch (e) {}
+  syncMgrInputs("main");
+  alert(`Đã lưu thông tin Manager VN: ${cfg.mgr} (${cfg.id})!`);
+}
+
 function initPage() {
   try {
     const saved = localStorage.getItem(STORAGE_VN_ROSTER);
@@ -306,7 +362,15 @@ function initPage() {
     const savedApply = localStorage.getItem(STORAGE_HIT_APPLY);
     if (savedStart && document.getElementById("hitStartGwInput")) document.getElementById("hitStartGwInput").value = savedStart;
     if (savedApply && document.getElementById("hitApplyGwInput")) document.getElementById("hitApplyGwInput").value = savedApply;
+    const savedMgr = JSON.parse(localStorage.getItem(STORAGE_VN_MGR) || "null");
+    if (savedMgr) {
+      if (savedMgr.team) document.getElementById("homeTeamInput").value = savedMgr.team;
+      if (savedMgr.mgr) document.getElementById("homeMgrInput").value = savedMgr.mgr;
+      if (savedMgr.squad) document.getElementById("homeSquadInput").value = savedMgr.squad;
+      if (savedMgr.id) document.getElementById("homeMgrIdInput").value = savedMgr.id;
+    }
   } catch (e) {}
+  syncMgrInputs("main");
   updateCounts();
 }
 
@@ -520,12 +584,68 @@ function importListFile(inputEl, side) {
       }
 
       const chosenCol = (idCols.length >= 2 && side === "opp") ? idCols[idCols.length - 1] : idCols[0];
+      const isRightSideBtc = (chosenCol >= 10);
+
+      // Nhận diện hàng Manager cho cả 2 mẫu: (1) Mẫu BTC (hàng 4 ghi "Manager", hàng 5 là ID) & (2) Mẫu gọn (hàng 1 tên đội, hàng 2 cột A ghi "M")
+      let mgrRowIdx = -1;
+      for (let r = 0; r < Math.min(8, grid.length - 1); r++) {
+        const rowTxt = (grid[r] || []).map(x => String(x ?? "").toLowerCase()).join(" ");
+        if (rowTxt.includes("manager")) {
+          const nextId = String((grid[r + 1] || [])[chosenCol] ?? "").trim();
+          if (/^\d{1,9}$/.test(nextId) && Number(nextId) > 0) {
+            mgrRowIdx = r + 1;
+            const mRow = grid[mgrRowIdx] || [];
+            const tRow = r >= 1 ? (grid[r - 1] || []) : [];
+            const teamTitle = String(isRightSideBtc ? (tRow[chosenCol - 1] || tRow[10] || "") : (tRow[chosenCol + 1] || tRow[4] || "")).trim();
+            const mName = String(isRightSideBtc ? (mRow[chosenCol - 1] || "") : (mRow[chosenCol + 1] || "")).trim();
+            const mSquad = String(isRightSideBtc ? (mRow[chosenCol - 2] || "") : (mRow[chosenCol + 2] || "")).trim();
+            if (side === "opp") {
+              if (teamTitle) document.getElementById("awayTeamInput").value = teamTitle;
+              if (mName) document.getElementById("awayMgrInput").value = mName;
+              if (mSquad) document.getElementById("awaySquadInput").value = mSquad;
+              document.getElementById("awayMgrIdInput").value = nextId;
+            } else {
+              if (teamTitle) document.getElementById("homeTeamInput").value = teamTitle;
+              if (mName) document.getElementById("homeMgrInput").value = mName;
+              if (mSquad) document.getElementById("homeSquadInput").value = mSquad;
+              document.getElementById("homeMgrIdInput").value = nextId;
+            }
+            syncMgrInputs("main");
+          }
+          break;
+        }
+      }
+      if (mgrRowIdx === -1 && grid.length >= 2) {
+        const a2 = String((grid[1] || [])[0] ?? "").trim().toLowerCase();
+        const mId2 = String((grid[1] || [])[chosenCol] ?? "").trim();
+        if (["m", "mgr", "manager", "c", "cpt"].includes(a2) && /^\d{1,9}$/.test(mId2) && Number(mId2) > 0) {
+          mgrRowIdx = 1;
+          const mRow = grid[1] || [];
+          const tRow = grid[0] || [];
+          const teamTitle = chosenCol >= 2 ? String(tRow[chosenCol - 2] ?? "").trim() : "";
+          const mName = chosenCol >= 2 ? String(mRow[chosenCol - 2] ?? "").trim() : "";
+          const mSquad = chosenCol >= 1 ? String(mRow[chosenCol - 1] ?? "").trim() : "";
+          if (side === "opp") {
+            if (teamTitle) document.getElementById("awayTeamInput").value = teamTitle;
+            if (mName) document.getElementById("awayMgrInput").value = mName;
+            if (mSquad) document.getElementById("awaySquadInput").value = mSquad;
+            document.getElementById("awayMgrIdInput").value = mId2;
+          } else {
+            if (teamTitle) document.getElementById("homeTeamInput").value = teamTitle;
+            if (mName) document.getElementById("homeMgrInput").value = mName;
+            if (mSquad) document.getElementById("homeSquadInput").value = mSquad;
+            document.getElementById("homeMgrIdInput").value = mId2;
+          }
+          syncMgrInputs("main");
+        }
+      }
 
       const extracted = [];
       const extraOppSubs = [];
       let hitGapAfter11 = false;
 
       for (let r = 0; r < grid.length; r++) {
+        if (r === mgrRowIdx) continue;
         const row = grid[r];
         const rawId = String(row[chosenCol] ?? "").trim();
         if (!/^\d{1,9}$/.test(rawId) || Number(rawId) <= 0) {
@@ -533,11 +653,22 @@ function importListFile(inputEl, side) {
           continue;
         }
         const tid = Number(rawId);
-        const c1 = chosenCol >= 2 ? String(row[chosenCol - 2] ?? "").trim() : "";
-        const c2 = chosenCol >= 1 ? String(row[chosenCol - 1] ?? "").trim() : "";
-        let mgr = c1, team = c2;
-        if (!mgr || /^\d{1,2}$/.test(mgr)) { mgr = c2 || `ID ${tid}`; team = ""; }
-        const rec = { mgr, team, id: tid };
+        let mgr = "", team = "";
+        if (isRightSideBtc) {
+          // Mẫu BTC cột phải: J=Squad (col-2), K=Player (col-1), L=ID (col)
+          mgr = String(row[chosenCol - 1] ?? "").trim();
+          team = String(row[chosenCol - 2] ?? "").trim();
+        } else if (chosenCol === 3 && String((grid[7] || [])[3] ?? "").toLowerCase().includes("id")) {
+          // Mẫu BTC cột trái: D=ID (col), E=Player (col+1), F=Squad (col+2)
+          mgr = String(row[chosenCol + 1] ?? "").trim();
+          team = String(row[chosenCol + 2] ?? "").trim();
+        } else {
+          const c1 = chosenCol >= 2 ? String(row[chosenCol - 2] ?? "").trim() : "";
+          const c2 = chosenCol >= 1 ? String(row[chosenCol - 1] ?? "").trim() : "";
+          mgr = c1; team = c2;
+          if (!mgr || /^\d{1,2}$/.test(mgr)) { mgr = c2 || `ID ${tid}`; team = ""; }
+        }
+        const rec = { mgr: mgr || `ID ${tid}`, team, id: tid };
 
         if (side === "opp" && (hitGapAfter11 || extracted.length >= 11)) {
           extraOppSubs.push(rec);
@@ -979,6 +1110,30 @@ async function analyzeAndOpTEAMize() {
 
     oppSubsDisc = fetched.filter(x => x.side === "opp_sub");
 
+    // Tự động lấy tên Squad của Manager nếu đã nhập ID nhưng bỏ trống Squad Name
+    const mgrAutoFills = [
+      ["homeMgrIdInput", "homeSquadInput", "homeMgrInput"],
+      ["awayMgrIdInput", "awaySquadInput", "awayMgrInput"],
+    ];
+    await Promise.all(mgrAutoFills.map(async ([idElId, sqElId, nmElId]) => {
+      const mId = (document.getElementById(idElId)?.value || "").trim();
+      const sqEl = document.getElementById(sqElId);
+      const nmEl = document.getElementById(nmElId);
+      if (/^\d+$/.test(mId) && sqEl && (!sqEl.value.trim() || (nmEl && !nmEl.value.trim()))) {
+        try {
+          const r = await fetch(`${WORKER_URL}/entry?entry=${mId}`);
+          if (r.ok) {
+            const j = await r.json();
+            if (!sqEl.value.trim() && j.name) sqEl.value = j.name;
+            if (nmEl && !nmEl.value.trim() && (j.player_first_name || j.player_last_name)) {
+              nmEl.value = `${j.player_first_name || ""} ${j.player_last_name || ""}`.trim();
+              syncMgrInputs("main");
+            }
+          }
+        } catch (e) {}
+      }
+    }));
+
     analyzed = true;
     document.getElementById("resGwLabel").textContent = targetGw;
     document.getElementById("resultArea").classList.remove("hidden");
@@ -1298,7 +1453,40 @@ function exportMatchupExcel() {
   if (pSubs && pSubs.value.trim()) oppSubsImported = parseOppSubsText(pSubs.value);
   const top8Subs = getAllBenchForExport().map(x => x.v);
 
+  const homeTeam = (document.getElementById("homeTeamInput")?.value || "VIETNAM GOLDEN WARRIORS").trim().toUpperCase();
+  const awayTeam = (document.getElementById("awayTeamInput")?.value || "OPPONENT TEAM").trim().toUpperCase();
+  const homeMgr = (document.getElementById("homeMgrInput")?.value || "").trim();
+  const homeSquad = (document.getElementById("homeSquadInput")?.value || "").trim();
+  const homeMgrIdRaw = (document.getElementById("homeMgrIdInput")?.value || "").trim();
+  const awayMgr = (document.getElementById("awayMgrInput")?.value || "").trim();
+  const awaySquad = (document.getElementById("awaySquadInput")?.value || "").trim();
+  const awayMgrIdRaw = (document.getElementById("awayMgrIdInput")?.value || "").trim();
+
   const aoa = Array.from({ length: 33 }, () => new Array(15).fill(""));
+
+  // Hàng 3–5: Tên đội & Manager 2 bên (không ảnh hưởng tỷ số 11 cặp, tính điểm thưởng đấu giá)
+  aoa[2][4] = homeTeam;
+  aoa[2][10] = awayTeam;
+  aoa[3][1] = "Win"; aoa[3][2] = "Gap (+)";
+  aoa[3][3] = "FPL ID"; aoa[3][4] = "Manager"; aoa[3][5] = "Squad Name"; aoa[3][6] = "PTS";
+  aoa[3][7] = "VS";
+  aoa[3][8] = "PTS"; aoa[3][9] = "Squad Name"; aoa[3][10] = "Manager"; aoa[3][11] = "FPL ID";
+  aoa[3][12] = "Gap (+)"; aoa[3][13] = "Win";
+
+  aoa[4][1] = { f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5),G5>I5),1,0)' };
+  aoa[4][2] = { f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5),G5>I5),G5-I5,0)' };
+  aoa[4][3] = /^\d+$/.test(homeMgrIdRaw) ? Number(homeMgrIdRaw) : "";
+  aoa[4][4] = homeMgr;
+  aoa[4][5] = homeSquad;
+  aoa[4][6] = /^\d+$/.test(homeMgrIdRaw) ? 0 : "";
+  aoa[4][7] = "VS";
+  aoa[4][8] = /^\d+$/.test(awayMgrIdRaw) ? 0 : "";
+  aoa[4][9] = awaySquad;
+  aoa[4][10] = awayMgr;
+  aoa[4][11] = /^\d+$/.test(awayMgrIdRaw) ? Number(awayMgrIdRaw) : "";
+  aoa[4][12] = { f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5),I5>G5),I5-G5,0)' };
+  aoa[4][13] = { f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5),I5>G5),1,0)' };
+
   aoa[6][0] = { f: 'COUNTIF(A9:A19,"Goal")' };
   aoa[6][6] = "STARTING XI";
   aoa[6][14] = { f: 'COUNTIF(O9:O19,"Goal")' };
@@ -1474,7 +1662,6 @@ async function renderFrozenPoster() {
     ? `<img src="${src}" style="width:112px; height:112px; object-fit:contain; filter:drop-shadow(0 0 12px rgba(56,189,248,0.65));">`
     : `<div style="width:108px; height:108px; margin:0 auto; border-radius:50%; border:2px solid #38bdf8; display:flex; align-items:center; justify-content:center; font-family:Cinzel,serif; font-weight:900; font-size:28px; color:#bae6fd; background:rgba(15,23,42,0.75);">${fallback}</div>`;
 
-  // Tự co nhẹ cỡ chữ theo độ dài tên để luôn rõ nét và giữ đúng 1 dòng cân đối
   const fitName = (name, basePx) => {
     const s = String(name || "");
     const px = s.length > 26
@@ -1483,9 +1670,6 @@ async function renderFrozenPoster() {
     return `<span style="font-size:${px}px; white-space:nowrap;">${s}</span>`;
   };
 
-  // Hệ cột đối xứng tuyệt đối (Tổng = 900px, tâm VS cả 3 bảng đều ở đúng 450px):
-  // Bảng Mgr:          110 | 272 | 136 (=48+40+48) | 272 | 110
-  // Bảng Players/Sub:  110 | 272 | 48 | 40 | 48    | 272 | 110
   const colgroupMgr = `
     <colgroup>
       <col style="width:110px;"><col style="width:272px;">
@@ -1505,11 +1689,11 @@ async function renderFrozenPoster() {
     const bg = i % 2 === 0 ? "rgba(8,25,46,0.82)" : "rgba(13,38,68,0.82)";
     return `<tr style="background:${bg}; height:42px;">
       <td style="color:#7dd3fc; font-weight:700; font-size:18px;">${vn.id}</td>
-      <td style="font-weight:700; color:#ffffff;">${fitName(vn.mgr, 20.5)}</td>
+      <td style="font-weight:700; color:#ffffff;">${fitName(vn.mgr, 19.5)}</td>
       <td></td>
       <td style="color:#38bdf8; font-weight:800; font-size:15.5px;">VS</td>
       <td></td>
-      <td style="font-weight:700; color:#ffffff;">${fitName(opp.mgr, 20.5)}</td>
+      <td style="font-weight:700; color:#ffffff;">${fitName(opp.mgr, 19.5)}</td>
       <td style="color:#7dd3fc; font-weight:700; font-size:18px;">${opp.id}</td>
     </tr>`;
   }).join("");
@@ -1520,11 +1704,11 @@ async function renderFrozenPoster() {
     const bg = i % 2 === 0 ? "rgba(10,20,38,0.84)" : "rgba(15,32,56,0.84)";
     return `<tr style="background:${bg}; height:38px;">
       <td style="color:#93c5fd; font-weight:700; font-size:17px;">${vs.id}</td>
-      <td style="color:#f1f5f9; font-weight:600;">${fitName(vs.mgr, 19)}</td>
+      <td style="color:#f1f5f9; font-weight:600;">${fitName(vs.mgr, 18)}</td>
       <td></td>
       <td style="color:#64748b; font-weight:700; font-size:15px;">—</td>
       <td></td>
-      <td style="color:#f1f5f9; font-weight:600;">${fitName(os.mgr, 19)}</td>
+      <td style="color:#f1f5f9; font-weight:600;">${fitName(os.mgr, 18)}</td>
       <td style="color:#93c5fd; font-weight:700; font-size:17px;">${os.id}</td>
     </tr>`;
   }).join("");
@@ -1533,7 +1717,6 @@ async function renderFrozenPoster() {
 
   stage.innerHTML = `
   <div style="width:960px; height:1280px; ${bgStyle} padding:20px 30px 14px; display:flex; flex-direction:column; justify-content:space-between; color:#e2e8f0; font-family:Inter,Segoe UI,Arial,sans-serif;">
-    <!-- HEADER -->
     <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
       <div style="width:215px; text-align:center;">
         ${logoTag(posterAssets.homeLogo, "VN")}
@@ -1549,7 +1732,6 @@ async function renderFrozenPoster() {
       </div>
     </div>
 
-    <!-- KHUNG MANAGER (ĐỒNG BỘ CỘT VỚI 2 KHUNG DƯỚI) -->
     <table style="${tblBase} border:1.5px solid #38bdf8; box-shadow:0 0 16px rgba(56,189,248,0.28);">
       ${colgroupMgr}
       <tbody>
@@ -1566,14 +1748,13 @@ async function renderFrozenPoster() {
         </tr>
         <tr style="background:rgba(8,25,46,0.90); font-weight:700; color:#ffffff; height:42px;">
           <td style="color:#7dd3fc; font-size:18px;">${homeId}</td>
-          <td>${fitName(homeMgr, 20.5)}</td>
-          <td>${fitName(awayMgr, 20.5)}</td>
+          <td>${fitName(homeMgr, 19.5)}</td>
+          <td>${fitName(awayMgr, 19.5)}</td>
           <td style="color:#7dd3fc; font-size:18px;">${awayId}</td>
         </tr>
       </tbody>
     </table>
 
-    <!-- KHUNG STARTING XI (11 HÀNG) -->
     <table style="${tblBase} border:1.5px solid #38bdf8; box-shadow:0 0 18px rgba(56,189,248,0.25);">
       ${colgroup7}
       <thead>
@@ -1590,7 +1771,6 @@ async function renderFrozenPoster() {
       <tbody>${starterRows}</tbody>
     </table>
 
-    <!-- KHUNG BENCH PLAYERS (8 HÀNG) -->
     <table style="${tblBase} border:1.5px solid #0284c7;">
       ${colgroup7}
       <thead>
@@ -1607,15 +1787,13 @@ async function renderFrozenPoster() {
       <tbody>${benchRows}</tbody>
     </table>
 
-    <!-- FOOTER -->
     <div style="display:flex; align-items:center; justify-content:space-between; padding:2px 8px 0;">
       <div style="font-family:Cinzel,serif; font-size:28px; font-weight:900; color:#e0f2fe; text-shadow:0 0 10px #38bdf8;">énteka+ <span style="color:#38bdf8;">26/27</span></div>
-      <div style="font-family:Cinzel,serif; font-size:16.5px; font-weight:700; color:#93c5fd; letter-spacing:2px;">MỸ ĐÌNH NATIONAL STADIUM</div>
+      <div style="font-family:Cinzel,serif; font-size:16.5px; font-weight:700; color:#93c5fd; letter-spacing:2px;">ÉNTEKA+ LIGA 2026/27</div>
       <div style="font-family:Cinzel,serif; font-size:28px; font-weight:900; color:#e0f2fe; text-shadow:0 0 10px #38bdf8;">énteka+ <span style="color:#38bdf8;">26/27</span></div>
     </div>
   </div>`;
 
-  // Ép căn giữa chuẩn cả ngang lẫn dọc cho MỌI ô của cả 3 bảng
   stage.querySelectorAll("th, td").forEach(cell => {
     cell.style.textAlign = "center";
     cell.style.verticalAlign = "middle";

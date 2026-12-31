@@ -1147,7 +1147,7 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
 </style>
 </head>
 <body>
-  <h1><span>FPL GW{gw} — Vietnam Team Matchup</span> {h1_badge}</h1>
+  <h1><span>FPL GW{gw} — Vietnam Team - Giải đấu ENTEKA 2026/27</span> {h1_badge}</h1>
   <div class="subtitle">
     <span>Cập nhật: <b id="lastUpdatedTxt">{updated_str}</b></span>
     <span id="liveStatusTxt"></span>
@@ -1156,12 +1156,12 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
 
   <!-- 1. TỔNG QUAN TỶ SỐ -->
   <div class="summary" id="summary"></div>
-  <div id="managerDuelBox" class="mgr-duel-box hidden"></div>
+  
    <div id="editFinalBanner" style="display:none; background:#451a03; border:1px solid #f59e0b; color:#fde68a; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:12.5px;">
       ✏️ <b>Đang mở chế độ Sửa thay người sau Chung cuộc:</b> Chỉnh lại dự bị VN / Đối thủ ở cột cuối bảng rồi bấm <b>✅ Xác nhận thay dự bị</b> để lưu đè và cập nhật lại FINAL SCORE.
       </div>
   <div id="confirmBanner" class="confirm-banner"></div>
-  <div id="discAlertBox" class="disc-alert-box hidden"></div>
+
 
   <!-- 2. BẢNG ĐỐI CHIẾU 11 CẶP ĐẤU CHÍNH THỨC -->
   <div class="section-bar">
@@ -1184,6 +1184,9 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
       <tbody id="matchBody"></tbody>
     </table>
   </div>
+  <div id="managerDuelBox" class="mgr-duel-box hidden"></div>
+  <div id="discAlertBox" class="disc-alert-box hidden"></div>
+
 
   <!-- 3. LIVE EVENTS FEED (GỘP BÀN THẮNG + KIẾN TẠO NHƯ LIVEFPL) -->
   <div class="feed-box" id="eventsFeedSection">
@@ -2248,7 +2251,7 @@ function renderManagerDuel(isFinalView) {{
 
   box.innerHTML = `
     <div style="width:100%; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; border-bottom:1px solid rgba(99,102,241,0.35); padding-bottom:6px;">
-      <div style="font-size:12.5px; font-weight:700; color:#c7d2fe;">👔 ĐỐI ĐẦU MANAGER — ${{DATA.home_team_name}} vs ${{DATA.away_team_name}} <span class="rem" style="font-weight:400;">(Chỉ tính điểm thưởng đấu giá nếu thắng, thua không trừ • Không tính vào tỷ số trận)</span></div>
+      <div style="font-size:12.5px; font-weight:700; color:#c7d2fe;">👔 ĐỐI ĐẦU MANAGER — ${{DATA.home_team_name}} vs ${{DATA.away_team_name}} <span class="rem" style="font-weight:400;">(Chỉ tính điểm thưởng đấu giá • Không tính vào tỷ số trận)</span></div>
       <div style="display:flex; align-items:center; gap:8px;">
         ${{badgeHtml}}
         ${{(vm && om) ? `<button class="btn btn-view" style="margin-top:0;" onclick="openRivalsModal('mgr', event)">🔍 Soi Manager</button>` : ''}}

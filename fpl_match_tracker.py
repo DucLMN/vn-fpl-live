@@ -1147,7 +1147,7 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
 </style>
 </head>
 <body>
-  <h1><span>FPL GW{gw} — Vietnam Team - Giải đấu ENTEKA 2026/27</span> {h1_badge}</h1>
+  <h1><span>FPL GW{gw} — Vietnam Team Matchup</span> {h1_badge}</h1>
   <div class="subtitle">
     <span>Cập nhật: <b id="lastUpdatedTxt">{updated_str}</b></span>
     <span id="liveStatusTxt"></span>
@@ -1156,12 +1156,10 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
 
   <!-- 1. TỔNG QUAN TỶ SỐ -->
   <div class="summary" id="summary"></div>
-  
-   <div id="editFinalBanner" style="display:none; background:#451a03; border:1px solid #f59e0b; color:#fde68a; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:12.5px;">
-      ✏️ <b>Đang mở chế độ Sửa thay người sau Chung cuộc:</b> Chỉnh lại dự bị VN / Đối thủ ở cột cuối bảng rồi bấm <b>✅ Xác nhận thay dự bị</b> để lưu đè và cập nhật lại FINAL SCORE.
-      </div>
+  <div id="editFinalBanner" style="display:none; background:#451a03; border:1px solid #f59e0b; color:#fde68a; padding:8px 12px; border-radius:8px; margin-bottom:10px; font-size:12.5px;">
+    ✏️ <b>Đang mở chế độ Sửa thay người sau Chung cuộc:</b> Chỉnh lại dự bị VN / Đối thủ ở cột cuối bảng rồi bấm <b>✅ Xác nhận thay dự bị</b> để lưu đè và cập nhật lại FINAL SCORE.
+  </div>
   <div id="confirmBanner" class="confirm-banner"></div>
-
 
   <!-- 2. BẢNG ĐỐI CHIẾU 11 CẶP ĐẤU CHÍNH THỨC -->
   <div class="section-bar">
@@ -1184,9 +1182,10 @@ def build_html(gw_meta, clubs, players_compact, fixtures_compact, live_compact, 
       <tbody id="matchBody"></tbody>
     </table>
   </div>
+
+  <!-- 2B. ĐỐI ĐẦU MANAGER & CẢNH BÁO HIT / THẺ PHẠT -->
   <div id="managerDuelBox" class="mgr-duel-box hidden"></div>
   <div id="discAlertBox" class="disc-alert-box hidden"></div>
-
 
   <!-- 3. LIVE EVENTS FEED (GỘP BÀN THẮNG + KIẾN TẠO NHƯ LIVEFPL) -->
   <div class="feed-box" id="eventsFeedSection">
@@ -2251,7 +2250,7 @@ function renderManagerDuel(isFinalView) {{
 
   box.innerHTML = `
     <div style="width:100%; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; border-bottom:1px solid rgba(99,102,241,0.35); padding-bottom:6px;">
-      <div style="font-size:12.5px; font-weight:700; color:#c7d2fe;">👔 ĐỐI ĐẦU MANAGER — ${{DATA.home_team_name}} vs ${{DATA.away_team_name}} <span class="rem" style="font-weight:400;">(Chỉ tính điểm thưởng đấu giá • Không tính vào tỷ số trận)</span></div>
+      <div style="font-size:12.5px; font-weight:700; color:#c7d2fe;">👔 ĐỐI ĐẦU MANAGER — ${{DATA.home_team_name}} vs ${{DATA.away_team_name}} <span class="rem" style="font-weight:400;">(Chỉ tính điểm thưởng đấu giá nếu thắng, thua không trừ • Không tính vào tỷ số trận)</span></div>
       <div style="display:flex; align-items:center; gap:8px;">
         ${{badgeHtml}}
         ${{(vm && om) ? `<button class="btn btn-view" style="margin-top:0;" onclick="openRivalsModal('mgr', event)">🔍 Soi Manager</button>` : ''}}
@@ -2294,8 +2293,17 @@ function exportResultExcel() {{
     return (s.net != null) ? Number(s.net) : 0;
   }};
 
-  // 37 hàng x 16 cột (A1:O33 chuẩn 100% mẫu BTC; Cột P & Hàng 35–37 ghi chú đối chiếu thay người / Manager / Goalscorer)
-  const aoa = Array.from({{ length: 37 }}, () => new Array(16).fill(''));
+  // Số hàng dự bị động (mặc định 8 theo mẫu BTC; tự mở rộng lên 9, 10... nếu đội có nhiều hơn 8 dự bị)
+  const benchCount = Math.max(8, vnBenchAll.length, oppBenchAll.length);
+  const rPoint = 22 + benchCount;    // 8 dự bị -> Hàng 30; 9 dự bị -> Hàng 31
+  const rScore = rPoint + 1;
+  const rFinal = rPoint + 2;
+  const rScorer = rPoint + 3;
+  const rSubNote = rScorer + 2;
+  const rMgrNote = rSubNote + 1;
+  const rGoalNote = rMgrNote + 1;
+
+  const aoa = Array.from({{ length: rGoalNote }}, () => new Array(16).fill(''));
 
   // Hàng 3–5: Tên đội & Manager 2 bên (không ảnh hưởng kết quả 11 cặp, chỉ tính thưởng nếu thắng)
   aoa[2][4] = DATA.home_team_name || 'VIETNAM GOLDEN WARRIORS';
@@ -2378,8 +2386,8 @@ function exportResultExcel() {{
   // Hàng 20 (index 19): BENCH PLAYER
   aoa[19][6] = 'BENCH PLAYER';
 
-  // Hàng 21..28 (index 20..27): Tối đa 8 dự bị mỗi bên kèm điểm & ghi chú nếu bị thay ra từ đội hình chính
-  for (let i = 0; i < 8; i++) {{
+  // Hàng 21..(20+benchCount): Toàn bộ dự bị mỗi bên (8, 9, 10...) kèm điểm & ghi chú nếu bị thay ra từ đội hình chính
+  for (let i = 0; i < benchCount; i++) {{
     const r = 21 + i;
     const vs = vnBenchAll[i];
     const os = oppBenchAll[i];
@@ -2399,24 +2407,24 @@ function exportResultExcel() {{
   const vnScorers = lastRenderState.vnGoalscorers || [];
   const oppScorers = lastRenderState.oppGoalscorers || [];
 
-  // Hàng 30..33 (index 29..32): Công thức tổng kết chuẩn BTC
-  aoa[29][5] = 'POINT';       aoa[29][6] = {{ f: 'SUM(B9:B19)' }};                 aoa[29][8] = {{ f: 'SUM(N9:N19)' }};
-  aoa[30][5] = 'SCORE';       aoa[30][6] = {{ f: 'IF(G30>I30,G30-I30,0)' }};       aoa[30][8] = {{ f: 'IF(G30<I30,I30-G30,0)' }};
-  aoa[31][5] = 'FINAL SCORE'; aoa[31][6] = {{ f: 'G31+IF(G30>I30,O7,IF(G30<I30,A7,A7+O7))' }};  aoa[31][8] = {{ f: 'I31+IF(G30>I30,O7,IF(G30<I30,A7,A7+O7))' }};
-  aoa[32][5] = 'Goalscorer';  aoa[32][6] = fmtGoalscorers(vnScorers);              aoa[32][8] = fmtGoalscorers(oppScorers);
+  // Hàng tổng kết chuẩn BTC (tự dịch xuống nếu có >8 dự bị)
+  aoa[rPoint - 1][5] = 'POINT';       aoa[rPoint - 1][6] = {{ f: 'SUM(B9:B19)' }};                                                                              aoa[rPoint - 1][8] = {{ f: 'SUM(N9:N19)' }};
+  aoa[rScore - 1][5] = 'SCORE';       aoa[rScore - 1][6] = {{ f: `IF(G${{rPoint}}>I${{rPoint}},G${{rPoint}}-I${{rPoint}},0)` }};                                aoa[rScore - 1][8] = {{ f: `IF(G${{rPoint}}<I${{rPoint}},I${{rPoint}}-G${{rPoint}},0)` }};
+  aoa[rFinal - 1][5] = 'FINAL SCORE'; aoa[rFinal - 1][6] = {{ f: `G${{rScore}}+IF(G${{rPoint}}>I${{rPoint}},O7,IF(G${{rPoint}}<I${{rPoint}},A7,A7+O7))` }};     aoa[rFinal - 1][8] = {{ f: `I${{rScore}}+IF(G${{rPoint}}>I${{rPoint}},O7,IF(G${{rPoint}}<I${{rPoint}},A7,A7+O7))` }};
+  aoa[rScorer - 1][5] = 'Goalscorer'; aoa[rScorer - 1][6] = fmtGoalscorers(vnScorers);                                                                          aoa[rScorer - 1][8] = fmtGoalscorers(oppScorers);
 
-  // Hàng 35..37 (index 34..36): Bảng ghi chú đối chiếu (nằm ngoài vùng công thức BTC A1:O33)
-  aoa[34][5] = 'SUBSTITUTIONS';
-  aoa[34][6] = vnSubLogs.length ? vnSubLogs.join(' ; ') : 'Không thay người';
-  aoa[34][8] = oppSubLogs.length ? oppSubLogs.join(' ; ') : 'Không thay người';
+  // Bảng ghi chú đối chiếu (nằm dưới vùng công thức BTC)
+  aoa[rSubNote - 1][5] = 'SUBSTITUTIONS';
+  aoa[rSubNote - 1][6] = vnSubLogs.length ? vnSubLogs.join(' ; ') : 'Không thay người';
+  aoa[rSubNote - 1][8] = oppSubLogs.length ? oppSubLogs.join(' ; ') : 'Không thay người';
 
-  aoa[35][5] = 'MANAGER BONUS';
-  aoa[35][6] = {{ f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5)),IF(G5>I5,"THẮNG (+"&(G5-I5)&"đ thưởng)",IF(G5<I5,"THUA (0đ - Không trừ)","HÒA (0đ)")),"-")' }};
-  aoa[35][8] = {{ f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5)),IF(I5>G5,"THẮNG (+"&(I5-G5)&"đ thưởng)",IF(I5<G5,"THUA (0đ - Không trừ)","HÒA (0đ)")),"-")' }};
+  aoa[rMgrNote - 1][5] = 'MANAGER BONUS';
+  aoa[rMgrNote - 1][6] = {{ f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5)),IF(G5>I5,"THẮNG (+"&(G5-I5)&"đ thưởng)",IF(G5<I5,"THUA (0đ - Không trừ)","HÒA (0đ)")),"-")' }};
+  aoa[rMgrNote - 1][8] = {{ f: 'IF(AND(ISNUMBER(G5),ISNUMBER(I5)),IF(I5>G5,"THẮNG (+"&(I5-G5)&"đ thưởng)",IF(I5<G5,"THUA (0đ - Không trừ)","HÒA (0đ)")),"-")' }};
 
-  aoa[36][5] = 'GOALSCORER DETAIL';
-  aoa[36][6] = fmtGoalscorersDetail(vnScorers);
-  aoa[36][8] = fmtGoalscorersDetail(oppScorers);
+  aoa[rGoalNote - 1][5] = 'GOALSCORER DETAIL';
+  aoa[rGoalNote - 1][6] = fmtGoalscorersDetail(vnScorers);
+  aoa[rGoalNote - 1][8] = fmtGoalscorersDetail(oppScorers);
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!merges'] = [
